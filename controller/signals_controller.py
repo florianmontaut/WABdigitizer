@@ -46,6 +46,7 @@ class SignalsController(QtCore.QObject):
         self.host = host
         self.inputs = {}            # clé affichée -> Signal (signaux du composant)
         self.available = {}         # toutes les clés des formules -> Signal
+        self.tables = None          # signals.CurveTables (courbes de composants)
         self.results = []           # [Result], dans l'ordre des voies calculées
         self.hidden = set()         # sources des signaux décochés
         self.axes = []              # axes tracés : {key, signals, plot, vb, axis, label}
@@ -101,6 +102,9 @@ class SignalsController(QtCore.QObject):
         """Relit les signaux du composant, reconstruit l'arbre et recalcule."""
         component = self.component
         self.available = {} if component is None else signals.component_signals(component)
+        # courbes de composants pour curve([nom]; x) : librairie relue à chaque rechargement
+        folder = self.options.get("library_dir")
+        self.tables = signals.CurveTables(component, pathlib.Path(folder) if folder else None)
         self.inputs = {}
         for key, signal in self.available.items():       # un nom par courbe : le plus court
             known = next((k for k, s in self.inputs.items() if s is signal), None)
@@ -262,7 +266,7 @@ class SignalsController(QtCore.QObject):
 
     # ============================================================ calcul
     def recompute(self):
-        self.results = signals.evaluate_all(self.curves, self.available)
+        self.results = signals.evaluate_all(self.curves, self.available, self.tables)
         self._loading = True
         for index, result in enumerate(self.results):
             group = self.root.child(f"voie{index}")

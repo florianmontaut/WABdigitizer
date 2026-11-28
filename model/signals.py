@@ -23,6 +23,15 @@ interp / steps. Ajoutées (abscisses irrégulières, temps réel des points) :
     rms(x), rms(x; t1; t2)    valeur efficace (nombre)
     pkpk(x), pkpk(x; t1; t2)  crête-crête (nombre)
     movavg(x; n)              moyenne glissante centrée sur n points
+    curve([courbe]; x)        caractéristique d'un composant y(x) : courbe du composant
+                              ouvert ou de la librairie (curve([S25K420]; [Current]))
+
+Courbes de composants (curve) : [Référence] (composant d'une seule courbe),
+[Référence:Courbe], [Référence:Graphique], [Référence:Graphique:Courbe] ; les courbes du
+composant ouvert aussi sans référence ([Graphique:Courbe], [Courbe]). Interpolation dans
+l'espace de la courbe (log10 sur un axe log, comme interp et la comparaison), nan hors de
+la plage relevée ; x converti dans l'unité de l'axe X de la courbe si les dimensions
+concordent ; résultat dans l'unité de son axe Y.
 
 Signaux non synchrones (GLviewer, model/computed.py) : les signaux utilisés sont
 interpolés sur une base de temps, la plus fine d'entre eux sur leur intervalle commun
@@ -35,7 +44,9 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import formules
 from formules import FormulaError, Interpreter, units
-from formules.nodes import FuncNode
+from formules.nodes import ChannelNode, FuncNode
+
+from . import compare, export
 
 TIME_NAMES = ("time", "t")
 AUTO, PERIOD = "auto", "period"
@@ -49,11 +60,14 @@ EXTRA_FUNCTIONS = {
     "pkpk": ((1, 3), "crête-crête"),
     "movavg": ((2,), "moyenne glissante sur n points"),
 }
+CURVE = "curve"                         # curve([courbe]; x) : caractéristique d'un composant
 FUNCTIONS_HELP = (
     "Signaux entre crochets : [Vce], [Graphique:Courbe] ; time ou t : temps (s). "
     "Fonctions : sin cos tan exp log log10 sqrt abs ; max min sum avg ; interp, steps ; "
     + " ; ".join(f"{n} ({t})" for n, (_, t) in EXTRA_FUNCTIONS.items())
-    + ". Arguments séparés par « ; » (integ(x; t1; t2)), nombres en unités SI (2e-6).")
+    + " ; curve([Référence]; x) (courbe d'un composant ouvert ou de la librairie : "
+    "[Référence], [Référence:Courbe], [Référence:Graphique:Courbe]). "
+    "Arguments séparés par « ; » (integ(x; t1; t2)), nombres en unités SI (2e-6).")
 
 
 @dataclass
@@ -154,6 +168,154 @@ def _find(signals: dict, name: str):
     return next((s for k, s in signals.items() if _key(k) == wanted), None)
 
 
+# ================================================================ courbes de composants
+def curve_keys(curves: list, prefix: str = "") -> dict:
+    """
+    Noms d'une courbe d'un composant (courbes de compare.curves_of) : Graphique:Courbe,
+    Courbe si son nom est unique, Graphique s'il n'a qu'une courbe, et le composant seul
+    s'il n'en a qu'une ; chacun précédé de « prefix: » si prefix est donné.
+    """
+    names = [c.name for c in curves]
+    graphs = [c.graph for c in curves]
+    out = {}
+
+    def add(key, curve):
+        out.setdefault(f"{prefix}:{key}" if prefix and key else prefix or key, curve)
+
+    for curve in curves:
+        add(f"{curve.graph}:{curve.name}", curve)
+    for curve in curves:
+        if names.count(curve.name) == 1:
+            add(curve.name, curve)
+        if graphs.count(curve.graph) == 1:
+            add(curve.graph, curve)
+    if len(curves) == 1 and prefix:
+        add("", curves[0])
+    return out
+
+
+class CurveTables:
+    """
+    Courbes de composants utilisables par curve([nom]; x) : celles du composant ouvert
+    (sans préfixe, ou précédées de sa référence), puis celles de la librairie (précédées
+    de la référence de leur composant). La librairie n'est lue qu'au premier besoin.
+    """
+
+    def __init__(self, component=None, folder=None):
+        self.component = component
+        self.folder = folder
+        self.errors = []                    # fichiers de la librairie illisibles
+        self._local = None
+        self._library = None
+
+    @property
+    def local(self) -> dict:
+        if self._local is None:
+            self._local = {}
+            if self.component is not None:
+                sheet = export.component_dict(self.component)
+                curves = compare.curves_of(sheet, "composant ouvert")
+                self._local = curve_keys(curves)
+                reference = sheet.get("part_number") or sheet.get("name")
+                if reference:
+                    for key, curve in curve_keys(curves, reference).items():
+                        self._local.setdefault(key, curve)
+        return self._local
+
+    @property
+    def library(self) -> dict:
+        if self._library is None:
+            self._library = {}
+            if self.folder is not None:
+                try:
+                    curves, self.errors = compare.load_files(compare.library_files(self.folder))
+                except OSError as error:
+                    curves, self.errors = [], [str(error)]
+                by_source = {}
+                for curve in curves:
+                    by_source.setdefault(curve.source, []).append(curve)
+                for group in by_source.values():
+                    for key, curve in curve_keys(group, group[0].component).items():
+                        self._library.setdefault(key, curve)
+        return self._library
+
+    def find(self, name: str):
+        """Courbe désignée (compare.Curve) ou None : composant ouvert d'abord."""
+        return _find(self.local, name) or _find(self.library, name)
+
+    def names(self) -> list:
+        return list(dict.fromkeys([*self.local, *self.library]))
+
+
+def _curve_calls(tree) -> tuple:
+    """
+    (identifiants, signaux entre crochets, appels curve) de la formule : le premier
+    argument de curve désigne une courbe, pas un signal.
+    """
+    names, channels, calls = set(), set(), []
+
+    def walk(node):
+        if isinstance(node, formules.VariableNode):
+            if node.name not in formules.CONSTANTS:
+                names.add(node.name)
+        elif isinstance(node, ChannelNode):
+            channels.add(node.name)
+        elif isinstance(node, FuncNode):
+            args = node.args
+            if node.func.lower() == CURVE:
+                if len(args) != 2 or not isinstance(args[0], ChannelNode):
+                    raise FormulaError("curve([courbe]; x) : une courbe entre crochets puis "
+                                       "l'abscisse, séparées par « ; »")
+                calls.append(node)
+                args = args[1:]
+            for arg in args:
+                walk(arg)
+        else:
+            for value in vars(node).values():
+                if hasattr(value, "__dataclass_fields__"):
+                    walk(value)
+
+    walk(tree)
+    return names, channels, calls
+
+
+def _curve_inputs(calls, tables, input_units: dict, warnings: list) -> dict:
+    """
+    id(appel) -> (courbe, facteur appliqué à x) : x converti dans l'unité de l'axe X de
+    la courbe quand les dimensions concordent (mA -> A), signalé sinon.
+    """
+    out = {}
+    for node in calls:
+        ref = node.args[0].name
+        curve = tables.find(ref) if tables is not None else None
+        if curve is None:
+            known = tables.names() if tables is not None else []
+            shown = ", ".join(f"[{k}]" for k in known[:12]) + (" ..." if len(known) > 12
+                                                               else "")
+            raise FormulaError(f"courbe inconnue : [{ref}] (courbes : {shown or 'aucune'})")
+        factor = 1.0
+        analyser = _Analyser(input_units)
+        unit = analyser.visit(node.args[1])
+        wanted = curve.x_axis.parsed
+        if unit is not None and not unit.literal and wanted is not None:
+            if unit.dims == wanted.dims:
+                factor = unit.scale / wanted.scale
+            else:
+                warnings.append(f"curve([{ref}]) : x en {describe_unit(unit)}, la courbe "
+                                f"attend des {curve.x_axis.unit} (non converti)")
+        out[id(node)] = (curve, factor)
+    return out
+
+
+def describe_unit(unit) -> str:
+    return unit.text or units.dims_text(unit.dims) or "sans unité"
+
+
+def curve_value(curve, x):
+    """y(x) d'une courbe (compare.Curve), dans l'espace de ses axes ; nan hors plage."""
+    return compare.value_at(curve.x, curve.y, x, curve.x_axis.log, curve.y_axis.log)
+
+
 # ================================================================ interprète
 def _window(t, y, t1, t2):
     """Points de (t, y) entre t1 et t2, bornes comprises (valeurs interpolées)."""
@@ -174,12 +336,18 @@ def _trapz(t, y):
 class SignalInterpreter(Interpreter):
     """Interprète de formules + fonctions qui ont besoin du temps réel des points."""
 
-    def __init__(self, t: np.ndarray):
+    def __init__(self, t: np.ndarray, curves: dict | None = None):
         super().__init__()
         self.t = t
+        self.curves = curves or {}          # id(appel curve) -> (courbe, facteur de x)
 
     def visit_FuncNode(self, node: FuncNode):
         name = node.func.lower()
+        if name == CURVE:
+            curve, factor = self.curves[id(node)]
+            x = self.visit(node.args[1]).value
+            return self.compute(name, lambda v: curve_value(curve, np.asarray(v[0], float)
+                                                            * factor), [x])
         if name not in EXTRA_FUNCTIONS:
             return super().visit_FuncNode(node)
         arities, _ = EXTRA_FUNCTIONS[name]
@@ -225,6 +393,10 @@ class SignalInterpreter(Interpreter):
 class _Analyser(units._Analyser):
     """Analyse des unités de formules + fonctions ajoutées (comme loggerFPGA) et « t »."""
 
+    def __init__(self, input_units: dict, curves: dict | None = None):
+        super().__init__(input_units)
+        self.curves = curves or {}          # id(appel curve) -> (courbe, facteur)
+
     def visit(self, node):
         if isinstance(node, formules.VariableNode) and node.name in TIME_NAMES:
             return units.Unit(units.parse_unit("s").dims, text="s")
@@ -232,6 +404,17 @@ class _Analyser(units._Analyser):
 
     def function(self, node):
         name = node.func.lower()
+        if name == CURVE:
+            self.visit(node.args[1])
+            curve = self.curves.get(id(node), (None,))[0]
+            if curve is None:
+                return None
+            unit = curve.y_axis.parsed
+            if unit is None:
+                self.note(f"curve([{node.args[0].name}]) : unité « {curve.y_axis.unit} » de "
+                          "la courbe non reconnue : unité du résultat non déterminée")
+                return None
+            return units.Unit(unit.dims, unit.scale, curve.y_axis.unit)
         if name not in EXTRA_FUNCTIONS:
             return super().function(node)
         arg = self.visit(node.args[0]) if node.args else None
@@ -253,9 +436,9 @@ class _Analyser(units._Analyser):
         return arg if not arg.literal else units.DIMENSIONLESS
 
 
-def deduce_unit(tree, input_units: dict) -> tuple:
+def deduce_unit(tree, input_units: dict, curves: dict | None = None) -> tuple:
     """(unité déduite ou « », remarques) de la formule."""
-    analyser = _Analyser(input_units)
+    analyser = _Analyser(input_units, curves)
     unit = analyser.visit(tree)
     if analyser.issues or unit is None:
         return "", analyser.issues + analyser.notes
@@ -301,15 +484,18 @@ def _on_base(signal: Signal, t: np.ndarray, warnings: list) -> np.ndarray:
     return np.interp(t, signal.t, signal.y, left=np.nan, right=np.nan)
 
 
-def evaluate(curve: ComputedCurve, signals: dict) -> Result:
-    """Une voie calculée sur les signaux donnés (clé -> Signal)."""
+def evaluate(curve: ComputedCurve, signals: dict, tables: CurveTables | None = None) -> Result:
+    """
+    Une voie calculée sur les signaux donnés (clé -> Signal) ; tables : courbes de
+    composants pour curve([nom]; x).
+    """
     result = Result(curve.name, color=curve.color)
     if not curve.formula.strip():
         result.error = "formule vide"
         return result
     try:
         tree = formules.parse(curve.formula)
-        names, channels = formules.references(tree)
+        names, channels, calls = _curve_calls(tree)
         used = {}
         for ref in channels:
             signal = _find(signals, ref)
@@ -329,10 +515,12 @@ def evaluate(curve: ComputedCurve, signals: dict) -> Result:
         variables = {key: _on_base(signal, t, warnings) for key, signal in used.items()}
         for name in TIME_NAMES:
             variables[name] = t
-        interpreter = SignalInterpreter(t)
+        input_units = {k: s.unit for k, s in used.items()}
+        tables_used = _curve_inputs(calls, tables, input_units, warnings)
+        interpreter = SignalInterpreter(t, tables_used)
         interpreter.vars.update(variables)
         value = interpreter.visit(tree).value
-        unit, notes = deduce_unit(tree, {k: s.unit for k, s in used.items()})
+        unit, notes = deduce_unit(tree, input_units, tables_used)
         result.unit = curve.unit.strip() or unit
         result.warnings = list(dict.fromkeys(warnings)) + [n for n in notes if "SI" in n]
         if np.ndim(value) == 0:
@@ -347,7 +535,7 @@ def evaluate(curve: ComputedCurve, signals: dict) -> Result:
     return result
 
 
-def evaluate_all(curves: list, signals: dict) -> list:
+def evaluate_all(curves: list, signals: dict, tables: CurveTables | None = None) -> list:
     """
     Voies calculées dans l'ordre : chacune peut utiliser les signaux et les voies
     calculées plus haut (par leur nom). Rend [Result].
@@ -358,7 +546,7 @@ def evaluate_all(curves: list, signals: dict) -> list:
         if curve.name in signals:
             result = Result(curve.name, error=f"nom déjà pris par une courbe : {curve.name}")
         else:
-            result = evaluate(curve, available)
+            result = evaluate(curve, available, tables)
         out.append(result)
         if result.signal is not None:
             available[curve.name] = result.signal

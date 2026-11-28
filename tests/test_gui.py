@@ -1172,6 +1172,20 @@ def test_calculs_entre_signaux(ctrl, tmp_path):
     assert sig.results[0].value == pytest.approx(0.01, rel=1e-3)   # relu à l'ouverture
 
 
+def test_calculs_avec_une_courbe_de_la_librairie(ctrl):
+    import pathlib
+    from model import library
+    from test_signals import component, varistor
+    library.publish(varistor(), pathlib.Path(ctrl.options["library_dir"]))
+    ctrl.set_component(component(), None)
+    ctrl.open_signals()
+    sig = ctrl.signals
+    sig.add_curve(formula="curve([S25K420]; [Ic])")          # 20 A constant
+    assert sig.root.child("voie0").child("État").value().startswith("✓ V")
+    expected = 900 * (1100 / 900) ** (np.log10(20) / 2)       # log-log entre 1 et 100 A
+    assert np.nanmax(sig.results[0].y) == pytest.approx(expected, rel=1e-6)
+
+
 def test_calculs_axes_multiples_et_echelle(ctrl):
     from test_signals import component
     from view import y_axes

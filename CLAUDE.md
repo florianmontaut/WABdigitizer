@@ -186,6 +186,13 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     (`_Analyser` de formules.units ; deriv / integ ÷ / × s, unité nommée : W·s -> J).
     `ComputedCurve` dans `Component.computed` (projet seulement, hors pile) ;
     `evaluate_all` : une voie peut utiliser les voies du dessus par leur nom.
+    Courbes de composants : `curve([nom]; x)` ; `CurveTables` (composant ouvert d'abord,
+    puis librairie lue au premier besoin par `compare.load_files`), noms par `curve_keys`
+    ([Réf], [Réf:Courbe], [Réf:Graphique], [Réf:Graphique:Courbe], sans référence pour le
+    composant ouvert) ; premier argument hors des signaux (`_curve_calls`) ; x converti
+    vers l'unité de l'axe X (`_curve_inputs`), interpolé par `compare.value_at` (log sur
+    un axe log, nan hors plage) ; unité = axe Y. À venir : choix d'une courbe par sa
+    condition (Vgs = 15 V), courbe réciproque (I(V) d'une varistance), conditions.
   - `pointops.py` : décimer / lisser une partie des points d'une courbe (indices
     sélectionnés, traités par morceaux contigus `runs`). `decimate` -> masque des points
     gardés (1 sur n, Douglas-Peucker perpendiculaire `extraction.simplify_mask`,

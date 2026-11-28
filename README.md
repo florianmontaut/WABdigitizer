@@ -206,10 +206,20 @@ numérisation : formules sur les courbes du composant ouvert (graphiques calibr�
 | `integ([CH1]*[CH4]; 0; 2e-6)` | énergie entre deux instants (nombre, J) |
 | `deriv([CH1])`, `movavg([CH1]; 15)` | dérivée (V/s), moyenne glissante sur 15 points |
 | `mean`, `rms`, `pkpk` (`x` ou `x; t1; t2`) | moyenne, valeur efficace, crête-crête (nombres) |
+| `curve([S25K420]; [CH4])` | caractéristique d'un composant : tension de la varistance au courant de CH4 (V) |
 
 Signaux entre crochets : `[Vce]` (graphique d'une seule courbe, ou courbe de nom unique),
 `[Graphique:Courbe]` ; `t` (ou `time`) : le temps en s ; fonctions de formules (`sin`,
 `exp`, `sqrt`, `abs`, `interp`...). Nombres en unités SI (`2e-6`, pas `2 µs`).
+
+**Courbes de composants** (`curve([courbe]; x)`) : une courbe y(x) du composant ouvert ou
+de la librairie devient une fonction. Désignation : `[Référence]` (composant d'une seule
+courbe), `[Référence:Courbe]`, `[Référence:Graphique]`, `[Référence:Graphique:Courbe]` ; les
+courbes du composant ouvert aussi sans référence, et elles passent avant la librairie.
+Interpolation dans l'espace de la courbe (log sur un axe log), rien hors de la plage
+relevée (`abs(...)` pour un courant négatif) ; x converti dans l'unité de l'axe X de la
+courbe (mA -> A), résultat dans l'unité de son axe Y. La librairie est relue par
+**Actualiser**.
 
 - **Signaux non synchrones** : les signaux utilisés sont interpolés sur la base de temps
   du plus fin d'entre eux, sur leur intervalle commun (rien d'extrapolé), ou sur un pas

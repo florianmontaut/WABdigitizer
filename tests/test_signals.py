@@ -110,3 +110,60 @@ def test_voies_calculees_en_chaine_et_enregistrees(tmp_path):
     back = document.load(path).computed
     assert [(v.name, v.formula, v.base) for v in back] == [
         ("P", "[Vce]*[Ic]", AUTO), ("E", "integ([P])", AUTO), ("Vce", "1", AUTO)]
+
+
+# ================================================================ courbes de composants
+def varistor(reference="S25K420"):
+    """Caractéristique V(I) log-log : 1 mA -> 680 V, 100 A -> 1100 V (1000 px par décade)."""
+    cal = AxisCalibration((0, 1000), (5000, 1000), (0, 1000), (0, 0), 1e-3, 1e2, 100, 1e4,
+                          log_x=True, log_y=True)
+    current = np.array([1e-3, 1.0, 100.0])
+    voltage = np.array([680.0, 900.0, 1100.0])
+    pixels = cal.scaled_to_pixel(np.c_[np.log10(current), np.log10(voltage)])
+    g = Graph("VI", calibration=cal, x_axis=Axis("I", "A"), y_axis=Axis("V", "V"))
+    g.datasets.append(Dataset("max", pixels=pixels))
+    return Component(name="Varistance", part_number=reference, category="Varistor", graphs=[g])
+
+
+def courant(unit="A", scale=1.0):
+    t = np.linspace(0, 1e-3, 5)
+    return {"Current": Signal("Current", t, np.array([100, 10, 1, 0.1, 0]) * scale, unit, "s")}
+
+
+def test_courbe_de_la_librairie_en_fonction(tmp_path):
+    from model import library
+    from model.signals import CurveTables
+    library.publish(varistor(), tmp_path)
+    tables = CurveTables(None, tmp_path)
+    assert {"S25K420", "S25K420:max", "S25K420:VI", "S25K420:VI:max"} <= set(tables.names())
+    r = evaluate(ComputedCurve(formula="curve([S25K420]; [Current])"), courant(), tables)
+    assert r.ok and r.unit == "V" and not r.warnings
+    # interpolation en log-log : 10 A au milieu (en log) de 1 A et 100 A
+    assert r.y[:2] == pytest.approx([1100, np.sqrt(900 * 1100)], rel=1e-6)
+    assert np.isnan(r.y[-1])                                  # 0 A : hors de la courbe
+    # mA converti en A ; nom sans casse ; nombre -> nombre
+    r = evaluate(ComputedCurve(formula="curve([s25k420:max]; [Current])"),
+                 courant("mA", 1000), tables)
+    assert r.y[0] == pytest.approx(1100) and r.unit == "V"
+    assert evaluate(ComputedCurve(formula="curve([S25K420]; 1)"), courant(),
+                    tables).value == pytest.approx(900)
+    # dimensions différentes : signalé, pas converti
+    r = evaluate(ComputedCurve(formula="curve([S25K420]; [Current])"), courant("V"), tables)
+    assert r.ok and "non converti" in r.warnings[0]
+    # erreurs
+    r = evaluate(ComputedCurve(formula="curve([X]; [Current])"), courant(), tables)
+    assert "courbe inconnue" in r.error and "[S25K420]" in r.error
+    assert "entre crochets" in evaluate(ComputedCurve(formula="curve(1; [Current])"),
+                                        courant(), tables).error
+
+
+def test_courbe_du_composant_ouvert_prioritaire(tmp_path):
+    from model import library
+    from model.signals import CurveTables
+    library.publish(varistor(), tmp_path)
+    local = varistor()
+    local.graphs[0].datasets[0].pixels[:, 1] -= 100           # autre courbe, même référence
+    tables = CurveTables(local, tmp_path)
+    mine = evaluate(ComputedCurve(formula="curve([S25K420]; 1)"), courant(), tables).value
+    other = evaluate(ComputedCurve(formula="curve([VI:max]; 1)"), courant(), tables).value
+    assert mine == other and mine > 900                       # composant ouvert d'abord
