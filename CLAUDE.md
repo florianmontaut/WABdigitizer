@@ -191,8 +191,10 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     ([Réf], [Réf:Courbe], [Réf:Graphique], [Réf:Graphique:Courbe], sans référence pour le
     composant ouvert) ; premier argument hors des signaux (`_curve_calls`) ; x converti
     vers l'unité de l'axe X (`_curve_inputs`), interpolé par `compare.value_at` (log sur
-    un axe log, nan hors plage) ; unité = axe Y. À venir : choix d'une courbe par sa
-    condition (Vgs = 15 V), courbe réciproque (I(V) d'une varistance), conditions.
+    un axe log, nan hors plage) ; unité = axe Y. Option `curve([nom]; y; inverse)`
+    (identifiant de `CURVE_OPTIONS` en 3e argument, hors des noms) : `inverse` = axes
+    échangés, courbe strictement monotone exigée. À venir : choix d'une courbe par sa
+    condition (Vgs = 15 V), conditions.
   - `pointops.py` : décimer / lisser une partie des points d'une courbe (indices
     sélectionnés, traités par morceaux contigus `runs`). `decimate` -> masque des points
     gardés (1 sur n, Douglas-Peucker perpendiculaire `extraction.simplify_mask`,

@@ -167,3 +167,28 @@ def test_courbe_du_composant_ouvert_prioritaire(tmp_path):
     mine = evaluate(ComputedCurve(formula="curve([S25K420]; 1)"), courant(), tables).value
     other = evaluate(ComputedCurve(formula="curve([VI:max]; 1)"), courant(), tables).value
     assert mine == other and mine > 900                       # composant ouvert d'abord
+
+
+def test_courbe_reciproque(tmp_path):
+    from model import library
+    from model.signals import CurveTables
+    library.publish(varistor(), tmp_path)
+    tables = CurveTables(None, tmp_path)
+    t = np.linspace(0, 1e-3, 4)
+    volts = {"Vmov": Signal("Vmov", t, np.array([500, 900, np.sqrt(900 * 1100), 1100]), "kV")}
+    volts["Vmov"].y /= 1000                                   # en kV : converti en V
+    r = evaluate(ComputedCurve(formula="curve([S25K420]; [Vmov]; inverse)"), volts, tables)
+    assert r.ok and r.unit == "A" and not [w for w in r.warnings if "non converti" in w]
+    assert np.isnan(r.y[0]) and r.y[1:] == pytest.approx([1, 10, 100], rel=1e-6)
+    # aller-retour
+    assert evaluate(ComputedCurve(formula="curve([S25K420]; curve([S25K420]; 3); Inverse)"),
+                    volts, tables).value == pytest.approx(3)
+    # option inconnue ; courbe non monotone
+    assert "options possibles" in evaluate(
+        ComputedCurve(formula="curve([S25K420]; 1; inverser)"), volts, tables).error
+    bump = varistor("BOSSE")
+    bump.graphs[0].datasets[0].pixels[1, 1] -= 2000           # point du milieu au-dessus
+    library.publish(bump, tmp_path)
+    r = evaluate(ComputedCurve(formula="curve([BOSSE]; 900; inverse)"), volts,
+                 CurveTables(None, tmp_path))
+    assert "monotone" in r.error

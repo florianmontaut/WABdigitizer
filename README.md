@@ -207,6 +207,7 @@ numérisation : formules sur les courbes du composant ouvert (graphiques calibr�
 | `deriv([CH1])`, `movavg([CH1]; 15)` | dérivée (V/s), moyenne glissante sur 15 points |
 | `mean`, `rms`, `pkpk` (`x` ou `x; t1; t2`) | moyenne, valeur efficace, crête-crête (nombres) |
 | `curve([S25K420]; [CH4])` | caractéristique d'un composant : tension de la varistance au courant de CH4 (V) |
+| `curve([S25K420]; [CH1]; inverse)` | courbe réciproque : courant de la varistance à la tension de CH1 (A) |
 
 Signaux entre crochets : `[Vce]` (graphique d'une seule courbe, ou courbe de nom unique),
 `[Graphique:Courbe]` ; `t` (ou `time`) : le temps en s ; fonctions de formules (`sin`,
@@ -218,7 +219,9 @@ courbe), `[Référence:Courbe]`, `[Référence:Graphique]`, `[Référence:Graphi
 courbes du composant ouvert aussi sans référence, et elles passent avant la librairie.
 Interpolation dans l'espace de la courbe (log sur un axe log), rien hors de la plage
 relevée (`abs(...)` pour un courant négatif) ; x converti dans l'unité de l'axe X de la
-courbe (mA -> A), résultat dans l'unité de son axe Y. La librairie est relue par
+courbe (mA -> A), résultat dans l'unité de son axe Y. Option `inverse` (3e argument) :
+courbe réciproque x(y), axes échangés, pour une courbe strictement monotone. La
+librairie est relue par
 **Actualiser**.
 
 - **Signaux non synchrones** : les signaux utilisés sont interpolés sur la base de temps

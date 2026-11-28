@@ -25,13 +25,15 @@ interp / steps. Ajoutées (abscisses irrégulières, temps réel des points) :
     movavg(x; n)              moyenne glissante centrée sur n points
     curve([courbe]; x)        caractéristique d'un composant y(x) : courbe du composant
                               ouvert ou de la librairie (curve([S25K420]; [Current]))
+    curve([courbe]; y; inverse)  courbe réciproque x(y) (courbe strictement monotone) :
+                              courant de la varistance à sa tension
 
 Courbes de composants (curve) : [Référence] (composant d'une seule courbe),
 [Référence:Courbe], [Référence:Graphique], [Référence:Graphique:Courbe] ; les courbes du
 composant ouvert aussi sans référence ([Graphique:Courbe], [Courbe]). Interpolation dans
 l'espace de la courbe (log10 sur un axe log, comme interp et la comparaison), nan hors de
 la plage relevée ; x converti dans l'unité de l'axe X de la courbe si les dimensions
-concordent ; résultat dans l'unité de son axe Y.
+concordent ; résultat dans l'unité de son axe Y (axes échangés pour la réciproque).
 
 Signaux non synchrones (GLviewer, model/computed.py) : les signaux utilisés sont
 interpolés sur une base de temps, la plus fine d'entre eux sur leur intervalle commun
@@ -39,6 +41,7 @@ interpolés sur une base de temps, la plus fine d'entre eux sur leur intervalle 
 signaux plus lents signalés. Unité : saisie, sinon déduite de la formule (analyse
 dimensionnelle de formules ; deriv / integ divisent / multiplient par s).
 """
+import dataclasses
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
@@ -61,12 +64,14 @@ EXTRA_FUNCTIONS = {
     "movavg": ((2,), "moyenne glissante sur n points"),
 }
 CURVE = "curve"                         # curve([courbe]; x) : caractéristique d'un composant
+CURVE_OPTIONS = ("inverse",)            # curve([courbe]; y; inverse) : courbe réciproque x(y)
 FUNCTIONS_HELP = (
     "Signaux entre crochets : [Vce], [Graphique:Courbe] ; time ou t : temps (s). "
     "Fonctions : sin cos tan exp log log10 sqrt abs ; max min sum avg ; interp, steps ; "
     + " ; ".join(f"{n} ({t})" for n, (_, t) in EXTRA_FUNCTIONS.items())
     + " ; curve([Référence]; x) (courbe d'un composant ouvert ou de la librairie : "
-    "[Référence], [Référence:Courbe], [Référence:Graphique:Courbe]). "
+    "[Référence], [Référence:Courbe], [Référence:Graphique:Courbe] ; "
+    "curve([Référence]; y; inverse) : courbe réciproque). "
     "Arguments séparés par « ; » (integ(x; t1; t2)), nombres en unités SI (2e-6).")
 
 
@@ -263,11 +268,15 @@ def _curve_calls(tree) -> tuple:
         elif isinstance(node, FuncNode):
             args = node.args
             if node.func.lower() == CURVE:
-                if len(args) != 2 or not isinstance(args[0], ChannelNode):
+                if len(args) not in (2, 3) or not isinstance(args[0], ChannelNode):
                     raise FormulaError("curve([courbe]; x) : une courbe entre crochets puis "
                                        "l'abscisse, séparées par « ; »")
+                if len(args) == 3 and not (isinstance(args[2], formules.VariableNode)
+                                           and args[2].name.lower() in CURVE_OPTIONS):
+                    raise FormulaError("curve([courbe]; x; option) : options possibles : "
+                                       + ", ".join(CURVE_OPTIONS))
                 calls.append(node)
-                args = args[1:]
+                args = args[1:2]
             for arg in args:
                 walk(arg)
         else:
@@ -293,6 +302,8 @@ def _curve_inputs(calls, tables, input_units: dict, warnings: list) -> dict:
             shown = ", ".join(f"[{k}]" for k in known[:12]) + (" ..." if len(known) > 12
                                                                else "")
             raise FormulaError(f"courbe inconnue : [{ref}] (courbes : {shown or 'aucune'})")
+        if len(node.args) == 3:                         # seule option : inverse
+            curve = inverse(curve, ref)
         factor = 1.0
         analyser = _Analyser(input_units)
         unit = analyser.visit(node.args[1])
@@ -305,6 +316,23 @@ def _curve_inputs(calls, tables, input_units: dict, warnings: list) -> dict:
                                 f"attend des {curve.x_axis.unit} (non converti)")
         out[id(node)] = (curve, factor)
     return out
+
+
+def inverse(curve, ref: str = ""):
+    """
+    Courbe réciproque x(y) (compare.Curve, axes échangés) : la courbe doit être
+    strictement monotone, sinon la réciproque serait ambiguë.
+    """
+    steps = np.diff(curve.y)
+    if np.all(steps > 0):
+        order = slice(None)
+    elif np.all(steps < 0):
+        order = slice(None, None, -1)
+    else:
+        raise FormulaError(f"curve([{ref}]; y; inverse) : la courbe n'est pas strictement "
+                           "monotone, sa réciproque est ambiguë")
+    return dataclasses.replace(curve, x_axis=curve.y_axis, y_axis=curve.x_axis,
+                               x=curve.y[order], y=curve.x[order])
 
 
 def describe_unit(unit) -> str:
