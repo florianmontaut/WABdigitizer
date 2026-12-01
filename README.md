@@ -227,7 +227,10 @@ courbe réciproque x(y), axes échangés, pour une courbe strictement monotone.
 Paramètres « symbole; valeur » (`VGE; 15`, `Tj; 150`, dans n'importe quel ordre, nombres
 en SI) : choisissent une courbe d'un réseau d'après sa condition ou son nom
 (« VGE = 15 V, Tj = 150 °C » ; sans casse ni indices, Tvj = Tj). Un nom qui désigne
-plusieurs courbes sans les départager donne une erreur qui liste les valeurs possibles. La
+plusieurs courbes sans les départager donne une erreur qui liste les valeurs possibles.
+Une valeur entre deux courbes (`VGS; 8.5` entre 8 V et 9 V) donne une courbe interpolée
+linéairement entre elles à chaque x (en log sur un axe Y log), sur leur plage commune,
+signalée « (!) » ; deux paramètres : interpolation bilinéaire ; pas d'extrapolation. La
 librairie est relue par
 **Actualiser**.
 

@@ -198,7 +198,10 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     liste de courbes (`curve_keys` : [Réf] = toutes, [Réf:Graphique], [Réf:Courbe]),
     `select` garde celle dont les paramètres concordent (`curve_parameters` : « symbole =
     nombre unité » de la condition puis du nom, en SI ; `parameter_key` sans casse ni
-    indices, Tvj = Tj), sinon erreur qui liste les valeurs (`_choices`). Champs
+    indices, Tvj = Tj), sinon erreur qui liste les valeurs (`_choices`). Valeur absente
+    encadrée : `select` récursif sur les deux valeurs voisines puis `blend` (y linéaire
+    en paramètre à x fixé, log sur un axe Y log, abscisses des deux courbes sur la plage
+    commune ; bilinéaire pour deux paramètres ; note dans les avertissements). Champs
     `Dataset.temperature` / `voltage` (PLECS) non lus : pas dans la fiche. Conditions :
     dans formules 0.2 (comparaisons, and / or / not, `if(c; a; b = nan)`, constante nan),
     rien de propre ici.

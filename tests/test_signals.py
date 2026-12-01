@@ -1,4 +1,6 @@
 """Calculs entre signaux (model/signals.py) : désignation, base de temps, fonctions, unités."""
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -256,3 +258,49 @@ def test_condition_if_avec_une_courbe(tmp_path):
     assert r.y[2:4] == pytest.approx([np.sqrt(900 * 1100), 900])
     r = evaluate(ComputedCurve(formula="if(t > 2e-3; [Current]; 0)"), signals)
     assert r.y.tolist() == [0, 0, 0, 1, 0.1] and r.unit == "A"
+
+
+def test_interpolation_entre_deux_courbes(tmp_path):
+    from model import library
+    from model.signals import CurveTables
+    library.publish(output_characteristic(), tmp_path)
+    tables = CurveTables(None, tmp_path)
+
+    def slope(vge, tj):
+        return 0.02 * (1 + tj / 100) * 15 / vge
+
+    def run_(formula):
+        r = evaluate(ComputedCurve(formula=formula), courant(), tables)
+        assert r.ok, r.error
+        return r
+
+    # un paramètre : moyenne des deux courbes à mi-chemin, détail dans les avertissements
+    r = run_("curve([IKW40]; 50; VGE; 16.5; Tj; 25)")
+    assert r.value == pytest.approx(50 * (slope(15, 25) + slope(18, 25)) / 2)
+    assert "interpolée à VGE = 16.5, entre V_GE = 15 V et V_GE = 18 V" in r.warnings[0]
+    # deux paramètres : bilinéaire
+    r = run_("curve([IKW40]; 50; VGE; 16; Tj; 50)")
+    w_v, w_t = 1 / 3, 0.2
+    expected = sum(wv * wt * 50 * slope(v, t) for v, wv in ((15, 1 - w_v), (18, w_v))
+                   for t, wt in ((25, 1 - w_t), (150, w_t)))
+    assert r.value == pytest.approx(expected) and len(r.warnings) == 2   # Tj, VGE
+    # réciproque de la courbe interpolée
+    v = r.value
+    assert run_(f"curve([IKW40]; {v}; VGE; 16; Tj; 50; inverse)").value == pytest.approx(50)
+    # pas d'extrapolation
+    r = evaluate(ComputedCurve(formula="curve([IKW40]; 50; VGE; 20; Tj; 25)"), courant(),
+                 tables)
+    assert "pas au-delà" in r.error and "V_GE = 18 V" in r.error
+
+
+def test_interpolation_sur_un_axe_log():
+    from model import compare
+    from model.signals import blend
+    axis = compare.Axis("I", "A", True)
+    a = compare.Curve("c", "", "s", "g", "a", "", axis, axis, np.array([1.0, 100.0]),
+                      np.array([1.0, 100.0]))
+    b = dataclasses.replace(a, name="b", x=np.array([10.0, 1000.0]), y=np.array([100.0, 1e4]))
+    mid = blend(a, b, 0.5, "k = 1")
+    assert mid.x.tolist() == [10.0, 100.0]                    # plage commune
+    assert mid.y == pytest.approx([10 * np.sqrt(10), 100 * np.sqrt(10)])   # moyenne en log
+    assert mid.name == "k = 1 (interpolée)"

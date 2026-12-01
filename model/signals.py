@@ -29,7 +29,8 @@ if(condition; si vrai; si faux = nan), constante nan. Ajoutées (abscisses irré
     curve([courbe]; y; inverse)  courbe réciproque x(y) (courbe strictement monotone) :
                               courant de la varistance à sa tension
     curve([courbe]; x; VGE; 15; Tj; 125)  courbe choisie par ses paramètres (condition
-                              ou nom de la courbe : « VGE = 15 V, Tj = 125 °C »)
+                              ou nom de la courbe : « VGE = 15 V, Tj = 125 °C ») ; une
+                              valeur entre deux courbes : courbe interpolée (VGS; 8.5)
 
 Courbes de composants (curve) : [Référence] (composant d'une seule courbe),
 [Référence:Courbe], [Référence:Graphique], [Référence:Graphique:Courbe] ; les courbes du
@@ -250,23 +251,39 @@ def _choices(curves) -> str:
     return " ; ".join(parts)
 
 
-def select(curves: list, ref: str, wanted: list):
+def select(curves: list, ref: str, wanted: list, notes: list | None = None):
     """
     La courbe désignée par [ref] et les paramètres (symbole, valeur SI) donnés : une
-    seule doit convenir, sinon FormulaError qui dit comment préciser.
+    seule doit convenir, sinon FormulaError qui dit comment préciser. Une valeur absente
+    mais encadrée par deux courbes donne une courbe interpolée entre elles (blend),
+    paramètre par paramètre (bilinéaire pour deux paramètres) ; notes reçoit le détail.
     """
     chosen = list(curves)
-    for symbol, value in wanted:
+    for index, (symbol, value) in enumerate(wanted):
         key = parameter_key(symbol)
-        keep = [c for c in chosen if key in curve_parameters(c)
-                and _same(curve_parameters(c)[key][1], value)]
-        if not keep:
-            known = sorted({curve_parameters(c)[key][0] for c in chosen
-                            if key in curve_parameters(c)})
-            raise FormulaError(f"curve([{ref}]) : aucune courbe à {symbol} = {value:g} ("
-                               + (", ".join(known) if known else f"{symbol} inconnu des "
-                                  "conditions de ces courbes") + ")")
-        chosen = keep
+        valued = [(curve_parameters(c)[key], c) for c in chosen if key in curve_parameters(c)]
+        keep = [c for (_, v), c in valued if _same(v, value)]
+        if keep:
+            chosen = keep
+            continue
+        known = sorted({(v, label) for (label, v), _ in valued})
+        below = [k for k in known if k[0] < value]
+        above = [k for k in known if k[0] > value]
+        if not below or not above:
+            raise FormulaError(
+                f"curve([{ref}]) : aucune courbe à {symbol} = {value:g} ("
+                + (", ".join(label for _, label in known) + " ; interpolation seulement "
+                   "entre deux valeurs, pas au-delà" if known
+                   else f"{symbol} inconnu des conditions de ces courbes") + ")")
+        (low, low_label), (high, high_label) = below[-1], above[0]
+        rest = wanted[index + 1:]
+        lower = select([c for (_, v), c in valued if _same(v, low)], ref, rest, notes)
+        upper = select([c for (_, v), c in valued if _same(v, high)], ref, rest, notes)
+        weight = (value - low) / (high - low)
+        if notes is not None:
+            notes.append(f"curve([{ref}]) : courbe interpolée à {symbol} = {value:g}, "
+                         f"entre {low_label} et {high_label}")
+        return blend(lower, upper, weight, f"{symbol} = {value:g}")
     if len(chosen) > 1:
         names = ", ".join(f"[{c.graph}:{c.name}]" for c in chosen[:6])
         hint = _choices(chosen)
@@ -274,6 +291,31 @@ def select(curves: list, ref: str, wanted: list):
                            + (f"un paramètre, curve([{ref}]; x; symbole; valeur) : {hint}"
                               if hint else "la courbe, [Référence:Graphique:Courbe]"))
     return chosen[0]
+
+
+def blend(a, b, weight: float, label: str = ""):
+    """
+    Courbe entre deux courbes de mêmes axes : y = (1 - weight)·ya + weight·yb à chaque x
+    (en log sur un axe Y log), sur leur plage commune de x, aux abscisses des deux
+    (interpolation exacte entre deux points). compare.Curve.
+    """
+    lo, hi = max(a.x[0], b.x[0]), min(a.x[-1], b.x[-1])
+    if hi <= lo:
+        raise FormulaError(f"courbes {a.name} et {b.name} sans plage de x commune : "
+                           "interpolation impossible")
+    x = np.unique(np.r_[a.x, b.x])
+    x = x[(x >= lo) & (x <= hi)]
+    ya = curve_value(a, x)
+    yb = curve_value(b, x)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if a.y_axis.log:
+            y = 10 ** ((1 - weight) * np.log10(ya) + weight * np.log10(yb))
+        else:
+            y = (1 - weight) * ya + weight * yb
+    keep = np.isfinite(y)
+    name = label or f"{a.name} / {b.name}"
+    return dataclasses.replace(a, name=f"{name} (interpolée)", condition=name,
+                               x=x[keep], y=y[keep])
 
 
 class CurveTables:
@@ -421,7 +463,7 @@ def _curve_inputs(calls, tables, input_units: dict, warnings: list) -> dict:
             shown = ", ".join(f"[{k}]" for k in known[:12]) + (" ..." if len(known) > 12
                                                                else "")
             raise FormulaError(f"courbe inconnue : [{ref}] (courbes : {shown or 'aucune'})")
-        curve = select(curves, ref, call.parameters)
+        curve = select(curves, ref, call.parameters, warnings)
         if "inverse" in call.options:
             curve = inverse(curve, ref)
         factor = 1.0
