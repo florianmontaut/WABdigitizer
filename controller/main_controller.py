@@ -123,6 +123,9 @@ class MainController(QtCore.QObject):
         view.actionLibraryReload.triggered.connect(self.library.reload)
         view.library.table.doubleClicked.connect(self.library_open)
         view.actionCopyTable.triggered.connect(self.copy_table)
+        view.actionCopyRows.triggered.connect(self.copy_selection)
+        view.actionTableSelectAll.triggered.connect(self.select_all_points)
+        view.table.customContextMenuRequested.connect(self.table_context_menu)
         view.actionCopyLut.triggered.connect(self.copy_lut)
         view.actionQuit.triggered.connect(view.close)
         view.modeGroup.triggered.connect(self.mode_triggered)
@@ -914,6 +917,37 @@ class MainController(QtCore.QObject):
                          for row in data)
         QtWidgets.QApplication.clipboard().setText(text + "\n")
         self.view.message(f"{len(data)} points copiés", 3000)
+
+    def selected_rows(self) -> list:
+        """Indices des points sélectionnés : par zone / dans la table, sinon le point choisi."""
+        if self.dataset is None:
+            return []
+        rows = self.point_selection or (() if self.selected_point is None
+                                        else (self.selected_point,))
+        return sorted(r for r in rows if r < len(self.dataset))
+
+    def copy_selection(self) -> bool:
+        """Lignes sélectionnées de la table -> presse-papiers (X, Y, comme la table)."""
+        rows = self.selected_rows()
+        if not rows:
+            self.view.message("Aucun point sélectionné", 3000)
+            return False
+        data = self.dataset.data(self.graph.calibration)[rows]
+        dec = self.options["decimal"]
+        text = "\n".join("\t".join(format(v, ".8g").replace(".", dec) for v in row)
+                         for row in data)
+        QtWidgets.QApplication.clipboard().setText(text + "\n")
+        self.view.message(f"{len(rows)} point{'s' if len(rows) > 1 else ''} copié"
+                          f"{'s' if len(rows) > 1 else ''}", 3000)
+        return True
+
+    def table_context_menu(self, pos):
+        """Clic droit dans la table des points : sélectionner tout, copier la sélection."""
+        view = self.view
+        view.actionTableSelectAll.setEnabled(self.dataset is not None and len(self.dataset) > 0)
+        view.actionCopyRows.setEnabled(bool(self.selected_rows()))
+        view.tableMenu.popup(view.table.viewport().mapToGlobal(pos))
+        return True
 
     def copy_lut(self):
         if self.dataset is None or not self._need_calibration():

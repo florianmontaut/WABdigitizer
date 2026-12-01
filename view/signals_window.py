@@ -59,7 +59,7 @@ class SignalsWindow(QtWidgets.QMainWindow):
         box = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(QtWidgets.QLabel("Signaux"))
+        lay.addWidget(QtWidgets.QLabel("Signaux (8 tracés au plus)"))
         lay.addWidget(self.signals)
         left.addWidget(box)
         left.addWidget(self.tree)

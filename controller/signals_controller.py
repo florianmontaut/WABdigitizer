@@ -23,6 +23,9 @@ ROLE = QtCore.Qt.ItemDataRole.UserRole + 1
 COLORS = ("#ff8c00", "#e377c2", "#17becf", "#bcbd22", "#8c564b", "#7f7f7f")
 BASES = {"signal le plus fin": AUTO, "pas propre": PERIOD}
 GROUP = "Voies calculées"
+# tracés à la fois (signaux cochés + voies calculées affichées) : lisibilité, et pas
+# d'accumulation d'axes et de courbes pendant la numérisation d'une datasheet
+MAX_SHOWN = 8
 ADD = "Ajouter une voie calculée"
 HELP = "Voies et fonctions"
 
@@ -49,6 +52,7 @@ class SignalsController(QtCore.QObject):
         self.tables = None          # signals.CurveTables (courbes de composants)
         self.results = []           # [Result], dans l'ordre des voies calculées
         self.hidden = set()         # sources des signaux décochés
+        self.seen = set()           # sources déjà rencontrées (cochées d'office si place)
         self.axes = []              # axes tracés : {key, signals, plot, vb, axis, label}
         self.extra_scales = []      # y_axes.AxisScale au-delà du premier axe
         self.lines = []             # curseurs (un par graphique)
@@ -111,12 +115,41 @@ class SignalsController(QtCore.QObject):
             if known is None or len(key) < len(known):
                 self.inputs.pop(known, None)
                 self.inputs[key] = signal
+        self._limit_new_inputs()
         self._fill_signals()
         self._build_tree()
         editable = self._editable()
         self.view.actionAdd.setEnabled(editable)
         self.view.tree.setEnabled(editable or not self.curves)
         self.recompute()
+
+    # ============================================================ limite des tracés
+    def plotted_count(self) -> int:
+        """Tracés demandés : signaux cochés + voies calculées affichées."""
+        return (sum(s.source not in self.hidden for s in self.inputs.values())
+                + sum(c.visible for c in self.curves))
+
+    def _limit_new_inputs(self):
+        """Nouveaux signaux cochés tant qu'il reste de la place, décochés ensuite."""
+        count = self.plotted_count() - sum(s.source not in self.hidden
+                                           for s in self.inputs.values()
+                                           if s.source not in self.seen)
+        for signal in self.inputs.values():
+            if signal.source in self.seen:
+                continue
+            self.seen.add(signal.source)
+            if count < MAX_SHOWN:
+                count += 1
+            else:
+                self.hidden.add(signal.source)
+
+    def _full(self) -> bool:
+        if self.plotted_count() < MAX_SHOWN:
+            return False
+        self.view.statusBar().showMessage(
+            f"{MAX_SHOWN} tracés au plus : décochez un signal ou une voie calculée d'abord",
+            6000)
+        return True
 
     def _fill_signals(self):
         widget = self.view.signals
@@ -146,6 +179,11 @@ class SignalsController(QtCore.QObject):
         if signal is None:
             return
         if item.checkState() == QtCore.Qt.CheckState.Checked:
+            if signal.source in self.hidden and self._full():
+                self._loading = True
+                item.setCheckState(QtCore.Qt.CheckState.Unchecked)
+                self._loading = False
+                return
             self.hidden.discard(signal.source)
         else:
             self.hidden.add(signal.source)
@@ -205,6 +243,8 @@ class SignalsController(QtCore.QObject):
             return None
         curve = ComputedCurve(name=name or self._new_name(), formula=formula,
                               color=COLORS[len(component.computed) % len(COLORS)])
+        if self._full():
+            curve.visible = False                  # ajoutée, mais pas tracée
         component.computed.append(curve)
         self._modified()
         self._build_tree()
@@ -251,6 +291,11 @@ class SignalsController(QtCore.QObject):
             elif name == "Couleur":
                 curve.color = pg.mkColor(data).name()
             elif name == "Affichée":
+                if data and not curve.visible and self._full():
+                    self._loading = True
+                    param.setValue(False)
+                    self._loading = False
+                    return
                 curve.visible = bool(data)
             self._modified()
             if name == "Affichée":
@@ -290,12 +335,15 @@ class SignalsController(QtCore.QObject):
         self.refresh_plots()
 
     def shown(self) -> list:
-        """Signaux tracés : signaux cochés, puis voies calculées affichées et réussies."""
+        """
+        Signaux tracés : signaux cochés, puis voies calculées affichées et réussies ;
+        MAX_SHOWN au plus (projet relu avec plus de voies affichées).
+        """
         out = [s for s in self.inputs.values() if s.source not in self.hidden]
         for curve, result in zip(self.curves, self.results):
             if curve.visible and result.signal is not None:
                 out.append(result.signal)
-        return out
+        return out[:MAX_SHOWN]
 
     # ============================================================ tracés
     @staticmethod

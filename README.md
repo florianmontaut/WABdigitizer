@@ -45,7 +45,8 @@ python -m pytest tests
      sauf la calibration) sélectionne les points de la courbe active dans le rectangle
      (`Ctrl+Maj` : ajout ; `Ctrl+clic` sur un point : l'ajoute ou le retire, dans le vide :
      vide la sélection ; `Échap` en navigation aussi). Les lignes de la table se
-     sélectionnent aussi (`Maj` / `Ctrl+clic`). Menu **Points** (aussi au clic droit sur
+     sélectionnent aussi (`Maj` / `Ctrl+clic`) ; clic droit dans la table : **Sélectionner
+     tout** (`Ctrl+A`), **Copier la sélection** (`Ctrl+C`, X et Y pour Excel). Menu **Points** (aussi au clic droit sur
      l'image, dès qu'une courbe ou des points sont choisis ; glisser au bouton droit reste
      le zoom) :
      - **Supprimer** (`Suppr` sur l'image ou la table) ;
@@ -240,7 +241,9 @@ librairie est relue par
 - **Unité** : déduite de la formule (W, J, V/s…), ou saisie.
 - **Fenêtre** : signaux du composant à cocher (tracés), voies calculées (nom, formule,
   unité, base de temps, couleur, affichée, état : ✓ unité, valeur d'un résultat en nombre,
-  ou ⚠ erreur), curseur et valeurs lues, export CSV des signaux tracés.
+  ou ⚠ erreur), curseur et valeurs lues, export CSV des signaux tracés. **8 tracés au
+  plus** (signaux cochés et voies calculées affichées) : les signaux au-delà arrivent
+  décochés, cocher un 9e est refusé (message en bas de la fenêtre).
 - **Axes** (liste de la barre d'outils) : un axe par unité (par défaut), un axe par voie
   (axe à la couleur de sa voie : une voie de 10 V lisible à côté de voies de 1000 V), axe
   unique, ou graphiques séparés par unité. Molette dans le graphique : zoom en temps ;

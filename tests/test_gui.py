@@ -1346,3 +1346,62 @@ def test_pas_de_menu_contextuel_sans_courbe(ctrl):
     assert ctrl.dataset is None                            # composant neuf : rien à traiter
     assert not ctrl.canvas_context_menu(QtCore.QPoint(10, 10))
     assert not ctrl.view.pointsMenu.isVisible()
+
+
+def test_menu_contextuel_de_la_table(ctrl):
+    calibrated(ctrl)
+    for x in (100, 200, 300, 400):
+        click(ctrl, x, 300)
+    view, table = ctrl.view, ctrl.view.table
+    table.resize(300, 200)
+    table.show()
+    QtWidgets.QApplication.processEvents()
+    ctrl.clear_point_selection()
+    ctrl.selected_point = None
+    # clic droit dans la table : le menu s'ouvre, Copier grisé sans sélection
+    from PyQt6 import QtGui
+    pos = QtCore.QPoint(20, 20)                    # événement envoyé par Qt au clic droit
+    QtWidgets.QApplication.sendEvent(table.viewport(), QtGui.QContextMenuEvent(
+        QtGui.QContextMenuEvent.Reason.Mouse, pos, table.viewport().mapToGlobal(pos)))
+    assert view.tableMenu.isVisible() and not view.actionCopyRows.isEnabled()
+    assert [a.text() for a in view.tableMenu.actions()] == ["Sélectionner tout",
+                                                            "Copier la sélection"]
+    view.tableMenu.hide()
+    assert not ctrl.copy_selection()
+    view.actionTableSelectAll.trigger()
+    assert ctrl.point_selection == (0, 1, 2, 3)
+    ctrl.set_point_selection([1, 3])
+    ctrl.options["decimal"] = "."
+    assert ctrl.copy_selection()
+    data = ctrl.dataset.data(ctrl.graph.calibration)
+    lines = QtWidgets.QApplication.clipboard().text().splitlines()
+    assert len(lines) == 2
+    assert [float(v) for v in lines[1].split("\t")] == pytest.approx(data[3].tolist())
+
+
+def test_calculs_limites_a_huit_traces(ctrl):
+    from test_signals import T_END, graph
+    c = document.Component(name="beaucoup")
+    t = np.linspace(0, T_END, 11)
+    for k in range(10):
+        c.graphs.append(graph(f"S{k}", "V", t, np.full_like(t, float(k))))
+    ctrl.set_component(c, None)
+    ctrl.open_signals()
+    sig = ctrl.signals
+    assert len(sig.inputs) == 10 and sig.plotted_count() == 8
+    assert len(sig.shown()) == 8 and sig.hidden == {"S8:S8", "S9:S9"}
+    sig.set_signal_visible("S9", True)                     # refusé : déjà 8
+    assert "S9:S9" in sig.hidden and "8 tracés" in sig.view.statusBar().currentMessage()
+    sig.set_signal_visible("S0", False)
+    sig.set_signal_visible("S9", True)                     # place libérée
+    assert "S9:S9" not in sig.hidden and sig.plotted_count() == 8
+    curve = sig.add_curve(formula="[S1]*2")                # ajoutée, mais pas tracée
+    assert not curve.visible and len(sig.shown()) == 8
+    sig.set_curve(0, Affichée=True)                        # refusé
+    assert not curve.visible
+    assert not sig.root.child("voie0").child("Affichée").value()
+    sig.set_signal_visible("S1", False)
+    sig.set_curve(0, Affichée=True)
+    assert curve.visible and len(sig.shown()) == 8
+    sig.reload()                                           # choix gardés au rechargement
+    assert sig.plotted_count() == 8 and "S0:S0" in sig.hidden

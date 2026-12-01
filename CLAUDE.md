@@ -231,6 +231,9 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   (auto, min, max, graduations, grille ; `self.scales` par clé d'axe, session seulement ;
   `set_scale` pour les tests) ; Y libre borné en dézoom (`zoom.limit_y_free`) ; curseur
   commun, valeurs lues ; relue à chaque commande de la pile et à `refresh_all` si visible.
+  `MAX_SHOWN` = 8 tracés (signaux cochés + voies affichées, `plotted_count`) : nouveaux
+  signaux (`seen`) décochés au-delà, cocher / afficher refusé (`_full`, barre d'état),
+  voie ajoutée non affichée ; `shown()` coupé à 8 (projet relu).
 - `view/pdf_import_dialog.py` : import d'une datasheet PDF : identité modifiable, partie
   (module), table cochable avec caractéristique et rôle PLECS (liste par ligne, écrit
   dans `Graph.plecs_role`), aperçu et détail ; graphique en image : graduations
@@ -285,7 +288,9 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   `point_tools` de la session ; pas de dialogue sans écran). Clic droit sur l'image
   (`GraphicsScene.sigMouseClicked` : clic sans glisser, le glisser droit reste au zoom) ->
   `ImageCanvas.context_menu` -> `canvas_context_menu` : `MainWindow.pointsMenu` (le menu
-  de la barre) si une courbe ou des points sont choisis.
+  de la barre) si une courbe ou des points sont choisis. Table : menu contextuel
+  (`MainWindow.tableMenu`, `table_context_menu`) « Sélectionner tout » / « Copier la
+  sélection » (`copy_selection`, `selected_rows`), aussi Ctrl+A / Ctrl+C dans la table.
   `follow_curve` (mode `Mode.FOLLOW`, touche F) : remplace les points de la courbe choisie,
   ou les complète bout à bout (Maj, `extraction.chain`) ; couleur de la courbe retenue.
 - `controller/commands.py` : annuler / refaire (`QUndoStack` du contrôleur, mécanisme de
