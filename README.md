@@ -41,6 +41,25 @@ python -m pytest tests
    - une courbe relevée en plusieurs morceaux : les sélectionner dans l'arborescence
      (`Ctrl+clic`), puis **Fusionner les courbes** (menu contextuel, `Ctrl+Shift+J`) :
      morceaux reliés bout à bout en une seule courbe (une seule étape d'annulation).
+   - **retoucher une partie des points** : `Ctrl` + glisser sur l'image (tous les modes
+     sauf la calibration) sélectionne les points de la courbe active dans le rectangle
+     (`Ctrl+Maj` : ajout ; `Ctrl+clic` sur un point : l'ajoute ou le retire, dans le vide :
+     vide la sélection ; `Échap` en navigation aussi). Les lignes de la table se
+     sélectionnent aussi (`Maj` / `Ctrl+clic`) ; clic droit dans la table : **Sélectionner
+     tout** (`Ctrl+A`), **Copier la sélection** (`Ctrl+C`, X et Y pour Excel). Menu **Points** (aussi au clic droit sur
+     l'image, dès qu'une courbe ou des points sont choisis ; glisser au bouton droit reste
+     le zoom) :
+     - **Supprimer** (`Suppr` sur l'image ou la table) ;
+     - **Décimer** (`Ctrl+Shift+D`) : 1 point sur n, Douglas-Peucker (tolérance en
+       pixels) ou espacement minimal ; les bouts de chaque morceau sélectionné restent ;
+     - **Lisser / filtrer** (`Ctrl+Shift+F`) : moyenne glissante, Savitzky-Golay (garde
+       mieux les coudes) ou médiane (retire les points aberrants), sur Y seulement, en
+       coordonnées calibrées (log sur un axe log) ; les voisins hors sélection servent de
+       contexte, le morceau se raccorde sans marche.
+
+     Aperçu en direct sur l'image (croix vertes) ; sans sélection, toute la courbe.
+     Chaque action est une seule étape d'annulation (qui rend la sélection). Le modèle
+     ajusté n'est pas recalculé.
 4. **Condition** de la courbe (« Tj = 125 °C ») et unités des axes dans le panneau de droite.
 5. **Modèle** (`Ctrl+M`) : formule de x (`a*x^b`, `v0 + r*x + k*x^b`...) ajustée sur les
    points ; courbe du modèle en pointillés sur l'image pour vérification.
@@ -52,7 +71,8 @@ Clavier (cliquer d'abord dans l'image) :
 | Touche | Effet |
 |---|---|
 | Flèches | calibration : dernier repère placé, ou repère cliqué ; ajout : point sélectionné. Un pixel de l'écran par appui (Maj ×10, Ctrl ×0,1) : plus on zoome, plus le déplacement est fin |
-| Suppr | supprime le point sélectionné |
+| Suppr | supprime les points sélectionnés par zone (tous les modes), sinon le point sélectionné (mode ajout) |
+| Ctrl + glisser | sélectionne les points dans le rectangle (Ctrl+Maj : ajout) |
 | Tab / Maj+Tab | point suivant / précédent |
 | Ctrl+Z / Ctrl+Y | annuler / refaire : points (ajout, déplacement, suppression, extraction, table), calibration, coups de pinceau, courbes et graphiques |
 
@@ -146,6 +166,95 @@ PDF scanné : rien n'est trouvé, capturer les graphiques (`Ctrl+V`) ou les ajou
 images. Paquets facultatifs : `pdfminer.six`, `pypdfium2` (et `matplotlib` pour les
 tests) ; sans eux, la commande est grisée. Depuis Python :
 `component, warnings = model.pdfimport.import_pdf("datasheet.pdf")`.
+
+## Importer une capture d'oscilloscope (Tektronix)
+
+Fichier › **Importer une capture d'oscilloscope...** (`Ctrl+Shift+T`) : écran sauvegardé
+par un oscilloscope Tektronix (MSO / MDO, PNG). Une capture glissée ou collée (`Ctrl+V`)
+est aussi reconnue : l'application propose de la numériser plutôt que de l'ajouter comme
+image. Sans moteur d'OCR, en une seconde environ :
+
+- **Voies** CH1 (jaune), CH2 (cyan), CH3 (magenta), CH4 (vert), reconnues à leur couleur.
+- **Réglages** lus dans le panneau : échelles verticales (« 200V/div », « 5.0a/div »),
+  base de temps ; capture **zoomée** (10 % / 90 %) : la vue complète du haut est ignorée,
+  la vue zoomée numérisée avec ses bornes (« 10.0µs −38.0µs 62.0µs »).
+- **Zéro** de chaque voie : sa pastille au bord gauche (une pastille cachée sous une autre
+  est retrouvée d'après la table des mesures, sinon le niveau le plus fréquent, à
+  vérifier) ; **t = 0** au repère de déclenchement ▼.
+- **Tracés** : la courbe médiane de chaque voie, colonne par colonne ; noms de voies écrits
+  dans la grille, curseurs, repères et flèches écartés ; parties cachées par une autre voie
+  laissées en trou (signalé).
+- **Contrôle** : les mesures affichées (High, Max, Min…) sont recalculées sur les tracés,
+  écart signalé au-delà de 3 % de l'écran.
+
+La fenêtre d'import montre les voies (à cocher ; nom, échelle et unité modifiables), la
+base de temps (modifiable) et l'aperçu des tracés lus sur la capture. Résultat : un
+**nouveau composant**, un graphique par voie sur la même image, calibré (temps en s,
+valeur dans l'unité de la voie) ; mesures de l'écran et points à vérifier dans les notes.
+Courbes superposées (même niveau, même allure) : à reprendre à la main (pinceau, Suivre la
+courbe, Séparer). Voies REF / MATH : pas encore.
+
+## Calculs entre signaux
+
+Outils › **Calculs entre signaux...** (`Ctrl+Shift+M`), fenêtre à côté de la
+numérisation : formules sur les courbes du composant ouvert (graphiques calibrés, abscisse
+= temps), comme les voies MATH d'un oscilloscope ou les voies calculées du GLviewer.
+
+| Formule | Résultat |
+|---|---|
+| `[CH1]*[CH4]` | puissance instantanée (unité déduite : W) |
+| `integ([P])` | énergie cumulée (J) ; `[P]` : voie calculée plus haut |
+| `integ([CH1]*[CH4]; 0; 2e-6)` | énergie entre deux instants (nombre, J) |
+| `deriv([CH1])`, `movavg([CH1]; 15)` | dérivée (V/s), moyenne glissante sur 15 points |
+| `mean`, `rms`, `pkpk` (`x` ou `x; t1; t2`) | moyenne, valeur efficace, crête-crête (nombres) |
+| `curve([S25K420]; [CH4])` | caractéristique d'un composant : tension de la varistance au courant de CH4 (V) |
+| `curve([S25K420]; [CH1]; inverse)` | courbe réciproque : courant de la varistance à la tension de CH1 (A) |
+| `curve([IKW40N120:Sortie]; [CH4]; VGE; 15; Tj; 150)` | courbe d'un réseau choisie par ses paramètres |
+| `if(deriv(movavg([CH4]; 25)) < 0; curve([S25K420]; [CH4]))` | condition : tension de la varistance seulement quand le courant descend (sinon rien) |
+| `if(t > 2.1e-3 and [CH4] > 1; [CH1]; 0)` | `< <= > >= == !=`, `and or not`, `if(condition; si vrai; si faux)` (si faux omis : rien, `nan`) |
+
+Signaux entre crochets : `[Vce]` (graphique d'une seule courbe, ou courbe de nom unique),
+`[Graphique:Courbe]` ; `t` (ou `time`) : le temps en s ; fonctions de formules (`sin`,
+`exp`, `sqrt`, `abs`, `interp`...). Nombres en unités SI (`2e-6`, pas `2 µs`).
+
+**Courbes de composants** (`curve([courbe]; x)`) : une courbe y(x) du composant ouvert ou
+de la librairie devient une fonction. Désignation : `[Référence]` (composant d'une seule
+courbe), `[Référence:Courbe]`, `[Référence:Graphique]`, `[Référence:Graphique:Courbe]` ; les
+courbes du composant ouvert aussi sans référence, et elles passent avant la librairie.
+Interpolation dans l'espace de la courbe (log sur un axe log), rien hors de la plage
+relevée (`abs(...)` pour un courant négatif) ; x converti dans l'unité de l'axe X de la
+courbe (mA -> A), résultat dans l'unité de son axe Y. Option `inverse` (3e argument) :
+courbe réciproque x(y), axes échangés, pour une courbe strictement monotone.
+Paramètres « symbole; valeur » (`VGE; 15`, `Tj; 150`, dans n'importe quel ordre, nombres
+en SI) : choisissent une courbe d'un réseau d'après sa condition ou son nom
+(« VGE = 15 V, Tj = 150 °C » ; sans casse ni indices, Tvj = Tj). Un nom qui désigne
+plusieurs courbes sans les départager donne une erreur qui liste les valeurs possibles.
+Une valeur entre deux courbes (`VGS; 8.5` entre 8 V et 9 V) donne une courbe interpolée
+linéairement entre elles à chaque x (en log sur un axe Y log), sur leur plage commune,
+signalée « (!) » ; deux paramètres : interpolation bilinéaire ; pas d'extrapolation. La
+librairie est relue par
+**Actualiser**.
+
+- **Signaux non synchrones** : les signaux utilisés sont interpolés sur la base de temps
+  du plus fin d'entre eux, sur leur intervalle commun (rien d'extrapolé), ou sur un pas
+  propre ; signal plus lent et trous (parties cachées d'une capture) signalés « (!) ».
+- **Unité** : déduite de la formule (W, J, V/s…), ou saisie.
+- **Fenêtre** : signaux du composant à cocher (tracés), voies calculées (nom, formule,
+  unité, base de temps, couleur, affichée, état : ✓ unité, valeur d'un résultat en nombre,
+  ou ⚠ erreur), curseur et valeurs lues, export CSV des signaux tracés. **8 tracés au
+  plus** (signaux cochés et voies calculées affichées) : les signaux au-delà arrivent
+  décochés, cocher un 9e est refusé (message en bas de la fenêtre).
+- **Axes** (liste de la barre d'outils) : un axe par unité (par défaut), un axe par voie
+  (axe à la couleur de sa voie : une voie de 10 V lisible à côté de voies de 1000 V), axe
+  unique, ou graphiques séparés par unité. Molette dans le graphique : zoom en temps ;
+  déplacement : toutes les courbes ensemble ; molette ou glissement **sur un axe** : son
+  échelle seule.
+- **Échelle** (arbre sous les voies calculées) : axe choisi (cliquer un signal le choisit
+  aussi), automatique, min / max, pas des graduations et sous-graduations (0 :
+  automatique), grille (premier axe seulement par défaut). Réglages gardés pendant la
+  session ; « Échelles automatiques » ajuste de nouveau tous les axes.
+- Les voies calculées sont **enregistrées dans le projet** (pas dans la fiche), recalculées
+  à chaque modification des courbes.
 
 ## Exports
 

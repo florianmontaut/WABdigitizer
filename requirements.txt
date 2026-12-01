@@ -5,7 +5,7 @@
 #     pip install -e ..\formules
 # (à relancer après chaque pip install -r requirements.txt)
 qtsocle @ git+https://github.com/florianmontaut/qtsocle@v0.1.0
-formules @ git+https://github.com/florianmontaut/formules@v0.1.0
+formules @ git+https://github.com/florianmontaut/formules@v0.2.0
 
 # Versions de l'environnement de développement (Python 3.11)
 PyQt6==6.4.2

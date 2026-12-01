@@ -1068,3 +1068,340 @@ def test_apercu_et_librairie_detaches(ctrl):
     view.attach_all()
     assert not view.preview_detached and not view.library_detached
     assert view.center.indexOf(preview) == 1 and view.library_dock.widget() is view.library
+
+
+@pytest.fixture
+def scope_panel(monkeypatch):
+    """Texte du panneau de la capture synthétique (police de l'écran non reproduite)."""
+    from model import scope
+    from test_scope import PANEL
+    monkeypatch.setattr(scope, "read_panel", lambda rgb, top, reader=None: list(PANEL))
+
+
+def test_importer_une_capture_d_oscilloscope(ctrl, scope_panel, tmp_path):
+    from test_scope import capture
+    img = capture()
+    assert ctrl.import_scope(img, "essai.png")
+    c = ctrl.component
+    assert [g.name for g in c.graphs] == ["CH1", "CH2"] and c.name == "essai"
+    ch1 = c.graphs[0]
+    assert (ch1.x_axis.quantity, ch1.x_axis.unit) == ("t", "s") and ch1.y_axis.unit == "V"
+    data = ch1.datasets[0].data(ch1.calibration)
+    high = (data[:, 0] > -0.9e-4) & (data[:, 0] < 3.9e-4)
+    assert np.abs(data[high, 1] - 300).max() < 5          # créneau de 300 V
+    assert ctrl.dirty and ctrl.path is None and "Capture d'oscilloscope" in c.notes
+    # choix d'une seule voie
+    assert ctrl.import_scope(img, "essai.png", choose=["CH2"])
+    assert [g.name for g in ctrl.component.graphs] == ["CH2"]
+    # dépôt d'une capture comme image : question ; non -> image ajoutée telle quelle
+    from PIL import Image
+    path = tmp_path / "ecran.png"
+    Image.fromarray(img).save(path)
+    ctrl.view.answer = False
+    ctrl.new_component()
+    ctrl.open_files([str(path)])
+    assert "Tektronix" in ctrl.view.last_question
+    assert len(ctrl.component.graphs) == 1 and not ctrl.component.graphs[0].calibrated
+    ctrl.view.answer = True
+    ctrl.open_files([str(path)])
+    assert [g.name for g in ctrl.component.graphs] == ["CH1", "CH2"]
+
+
+def test_dialogue_d_import_d_oscilloscope(scope_panel):
+    from model import scope
+    from test_scope import capture
+    from view.scope_import_dialog import NAME, SCALE, ScopeImportDialog, parse_time
+    img = capture()
+    cap = scope.read_capture(img)
+    dialog = ScopeImportDialog(cap, img, "essai.png")
+    assert dialog.selected() == ["CH1", "CH2"] and not dialog.preview.pixmap().isNull()
+    dialog.table.item(1, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
+    dialog.table.item(0, NAME).setText("Vce")
+    dialog.table.item(0, SCALE).setText("200")
+    dialog.time_per_div.setText("50µs")
+    dialog.apply()
+    assert cap.channels[0].scale == 200 and cap.time_per_div == pytest.approx(5e-5)
+    assert dialog.choice() == {"choose": ["CH1"], "labels": {"CH1": "Vce", "CH2": "CH2"}}
+    component, _ = scope.to_component(cap, img, **dialog.choice())
+    assert [g.name for g in component.graphs] == ["Vce"]
+    data = component.graphs[0].datasets[0].data(component.graphs[0].calibration)
+    assert data[:, 1].max() == pytest.approx(600, abs=10)  # échelle doublée
+    assert parse_time("100µs") == pytest.approx(1e-4) and parse_time("2e-3") == 2e-3
+    dialog.time_per_div.setText("abc")
+    with pytest.raises(ValueError):
+        dialog.apply()
+    dialog.deleteLater()
+
+
+# ---------------------------------------------------------------- calculs entre signaux
+def test_calculs_entre_signaux(ctrl, tmp_path):
+    from test_signals import component
+    ctrl.set_component(component(), None)
+    ctrl.view.actionSignals.trigger()
+    sig = ctrl.signals
+    assert sig is not None and sig.view.isVisible()
+    assert list(sig.inputs) == ["Vce", "Ic"]
+    assert [a["key"] for a in sig.axes] == ["unité:V", "unité:A"]  # un axe par unité
+    curve = sig.add_curve(formula="[Vce]*[Ic]")
+    assert curve.name == "M1" and ctrl.component.computed == [curve] and ctrl.dirty
+    assert sig.root.child("voie0").child("État").value().startswith("✓ W")
+    assert [a["key"] for a in sig.axes] == ["unité:V", "unité:A", "unité:W"]
+    # modification par l'arbre : formule scalaire, nom, unité
+    sig.set_curve(0, Formule="integ([Vce]*[Ic]; 0; 1e-5)", Nom="E")
+    assert curve.name == "E" and sig.results[0].value == pytest.approx(0.01, rel=1e-3)
+    assert sig.root.child("voie0").child("État").value() == "= 10 mJ  (!)"   # [Ic] plus lent
+    sig.add_curve(formula="[Vge]")
+    assert "inconnu" in sig.root.child("voie1").child("État").value()
+    sig.set_curve(1, Formule="deriv([Vce])", Base_de_temps="pas propre", Pas=1e-6)
+    assert len(sig.results[1].t) == 11 and sig.results[1].unit == "V/s"
+    # curseur et lectures
+    sig.set_signal_visible("Ic", False)
+    sig.set_cursor(5e-6)
+    reads = {name: value for name, value, _ in sig.readings()}
+    assert set(reads) == {"Vce", "M1"} and reads["Vce"] == pytest.approx(50, rel=1e-3)
+    assert "E = 10 mJ" in sig.view.readings.text()
+    # export, suppression, enregistrement
+    path = tmp_path / "signaux.csv"
+    assert sig.export_csv(path=str(path))
+    assert path.read_text("utf-8").splitlines()[0] == "t (s);Vce (V);M1 (V/s)"
+    sig.root.child("voie1").child("Supprimer").activate()
+    assert [c.name for c in ctrl.component.computed] == ["E"]
+    assert ctrl.write_project(tmp_path / "p.pdig.json")
+    assert ctrl.load_project(tmp_path / "p.pdig.json") is not False
+    assert [c.formula for c in ctrl.component.computed] == ["integ([Vce]*[Ic]; 0; 1e-5)"]
+    assert sig.results[0].value == pytest.approx(0.01, rel=1e-3)   # relu à l'ouverture
+
+
+def test_calculs_avec_une_courbe_de_la_librairie(ctrl):
+    import pathlib
+    from model import library
+    from test_signals import component, varistor
+    library.publish(varistor(), pathlib.Path(ctrl.options["library_dir"]))
+    ctrl.set_component(component(), None)
+    ctrl.open_signals()
+    sig = ctrl.signals
+    sig.add_curve(formula="curve([S25K420]; [Ic])")          # 20 A constant
+    assert sig.root.child("voie0").child("État").value().startswith("✓ V")
+    expected = 900 * (1100 / 900) ** (np.log10(20) / 2)       # log-log entre 1 et 100 A
+    assert np.nanmax(sig.results[0].y) == pytest.approx(expected, rel=1e-6)
+
+
+def test_calculs_axes_multiples_et_echelle(ctrl):
+    from test_signals import component
+    from view import y_axes
+    assert y_axes.groups([1, 2, 3], lambda k: "V" if k < 3 else "A", "unit") == [[1, 2], [3]]
+    assert y_axes.groups([1, 2, 3], str, "channel") == [[1], [2], [3]]
+    assert y_axes.columns(3) == [("left", 3), ("left", 2), ("right", 6)]
+    ctrl.set_component(component(), None)
+    ctrl.open_signals()
+    sig = ctrl.signals
+    sig.add_curve(formula="[Vce]/10", name="Vg")                 # 0 à 10 V
+    # un axe par unité : un seul graphique, deux axes
+    assert [a["key"] for a in sig.axes] == ["unité:V", "unité:A"]
+    assert len({id(a["plot"]) for a in sig.axes}) == 1 and len(sig.extra_scales) == 1
+    # un axe par voie : Vg sur son propre axe, échelle ajustée à 0..10 V
+    sig.set_axis_mode("channel")
+    assert sig.view.axis_mode.currentData() == "channel"
+    assert [a["label"] for a in sig.axes] == ["Vce (V)", "Ic (A)", "Vg (V)"]
+    lo, hi = sig.axes[2]["vb"].viewRange()[1]
+    assert lo == pytest.approx(-0.3) and hi == pytest.approx(10.3)
+    # échelle saisie : axe choisi par son signal, min / max, graduations, grille
+    sig.select_axis_of("Vg")
+    assert sig.scale_root.child("Axe").value() == "Vg (V)"
+    sig.set_scale(Min=-20.0, Max=20.0, Graduation=5.0, Sous_graduations=5, Grille=False)
+    axis = sig.axes[2]
+    assert axis["vb"].viewRange()[1] == pytest.approx([-20, 20])
+    assert sig.settings(axis["key"])["auto"] is False
+    assert axis["axis"]._tickSpacing == [(5.0, 0), (1.0, 0)] and axis["axis"].grid is False
+    # déplacement du graphique : les autres axes suivent (relation affine)
+    main = sig.axes[0]["vb"]
+    y0, y1 = main.viewRange()[1]
+    main.setYRange(y0 + (y1 - y0) / 2, y1 + (y1 - y0) / 2, padding=0)
+    assert axis["vb"].viewRange()[1] == pytest.approx([0, 40])
+    assert sig.scale_root.child("Min").value() == pytest.approx(0)
+    # réglages gardés au nouveau tracé ; Échelles automatiques : de nouveau ajustées
+    sig.refresh_plots()
+    assert sig.axes[2]["vb"].viewRange()[1] == pytest.approx([0, 40])
+    sig.view.actionAutoScale.trigger()
+    assert sig.axes[2]["vb"].viewRange()[1] == pytest.approx([-0.3, 10.3])
+    # axe unique, graphiques séparés
+    sig.set_axis_mode("single")
+    assert len(sig.axes) == 1 and not sig.extra_scales
+    sig.set_axis_mode("split")
+    assert len({id(a["plot"]) for a in sig.axes}) == 2 and len(sig.lines) == 2
+    sig.set_cursor(5e-6)
+    assert all(line.value() == pytest.approx(5e-6) for line in sig.lines)
+
+
+# ---------------------------------------------------------------- sélection par zone
+def drag_area(ctrl, start, end, modifiers=QtCore.Qt.KeyboardModifier.ControlModifier):
+    """Ctrl + glisser à la souris sur le canevas, de start à end (pixels de l'image)."""
+    from PyQt6 import QtTest
+    canvas = ctrl.view.canvas
+
+    def pos(point):
+        scene = canvas.view_box.mapViewToScene(QtCore.QPointF(*point))
+        return canvas.mapFromScene(scene)
+
+    left = QtCore.Qt.MouseButton.LeftButton
+    QtTest.QTest.mousePress(canvas.viewport(), left, modifiers, pos(start))
+    # autres événements de la scène pendant le glisser (entrée, touche) : ignorés
+    scene = canvas.scene()
+    QtWidgets.QApplication.sendEvent(scene, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+    QtTest.QTest.keyClick(canvas, QtCore.Qt.Key.Key_Alt)
+    QtTest.QTest.mouseMove(canvas.viewport(), pos(end))
+    QtTest.QTest.mouseRelease(canvas.viewport(), left, modifiers, pos(end))
+
+
+def test_selection_par_zone_et_suppression(ctrl):
+    calibrated(ctrl)
+    for x in range(150, 451, 25):                          # 13 points sur y = 300
+        click(ctrl, x, 300)
+    dataset, stack = ctrl.dataset, ctrl.undo_stack
+    canvas = ctrl.view.canvas
+    canvas.resize(800, 600)
+    canvas.show()
+    canvas.view_box.setRange(xRange=(0, 600), yRange=(0, 500), padding=0)
+    QtWidgets.QApplication.processEvents()
+    ctrl.set_mode(Mode.NAVIGATE)
+    drag_area(ctrl, (190, 250), (290, 350))                # vraie souris, en navigation
+    assert ctrl.point_selection == (2, 3, 4, 5)
+    assert len(canvas.selection_item.data) == 4 and not canvas.area_item.isVisible()
+    rows = sorted({i.row() for i in ctrl.view.table.selectionModel().selectedRows()})
+    assert rows == [2, 3, 4, 5]
+    ctrl.select_area(390, 250, 410, 350, add=True)         # Maj : ajout
+    assert ctrl.point_selection == (2, 3, 4, 5, 10)
+    ctrl.select_area(400, 300, 400, 300)                   # Ctrl + clic sur un point : bascule
+    assert ctrl.point_selection == (2, 3, 4, 5)
+    # clic droit sur l'image : menu Points en menu contextuel
+    from PyQt6 import QtTest
+    menu = ctrl.view.pointsMenu
+    target = canvas.mapFromScene(canvas.view_box.mapViewToScene(QtCore.QPointF(300, 200)))
+    QtTest.QTest.mouseClick(canvas.viewport(), QtCore.Qt.MouseButton.RightButton,
+                            QtCore.Qt.KeyboardModifier.NoModifier, target)
+    assert menu.isVisible() and ctrl.view.actionDecimate in menu.actions()
+    menu.hide()
+    assert ctrl.point_selection == (2, 3, 4, 5)            # sélection gardée
+    key(ctrl, QtCore.Qt.Key.Key_Delete)                    # Suppr en navigation
+    assert len(dataset) == 9 and ctrl.point_selection == ()
+    assert stack.undoText() == "Supprimer 4 points"
+    stack.undo()                                           # la sélection revient
+    assert len(dataset) == 13 and ctrl.point_selection == (2, 3, 4, 5)
+    ctrl.select_area(10, 10, 10, 10)                       # clic dans le vide : vidée
+    assert ctrl.point_selection == () and canvas.selection_item.data.size == 0
+    # depuis la table : Maj + clic de lignes
+    table = ctrl.view.table
+    flag = QtCore.QItemSelectionModel.SelectionFlag
+    table.selectionModel().select(QtCore.QItemSelection(
+        table.model().index(0, 0), table.model().index(2, 1)), flag.ClearAndSelect | flag.Rows)
+    assert ctrl.point_selection == (0, 1, 2)
+    ctrl.view.actionDeleteRows.trigger()
+    assert len(dataset) == 10
+    ctrl.view.actionClearPoints.trigger()
+    assert ctrl.point_selection == ()
+
+
+def test_decimer_et_lisser_la_selection(ctrl):
+    graph = calibrated(ctrl)
+    rng = np.random.default_rng(3)
+    xs = np.linspace(140, 460, 33)
+    for x, dy in zip(xs, rng.normal(0, 3, len(xs))):
+        click(ctrl, x, 300 + dy)
+    dataset, stack = ctrl.dataset, ctrl.undo_stack
+    assert len(dataset) == 33
+    ctrl.select_area(200, 0, 400, 500)                     # 21 points (x 200 … 400)
+    selected = ctrl.point_selection
+    assert len(selected) == 21
+    assert ctrl.decimate_points("every", every=4)
+    assert len(dataset) == 33 - 15                         # 6 gardés sur 21, bouts compris
+    assert len(ctrl.point_selection) == 6
+    assert stack.undoText() == "Décimer (15 points retirés)"
+    stack.undo()
+    assert len(dataset) == 33 and ctrl.point_selection == selected
+    before = dataset.pixels.copy()
+    assert ctrl.filter_points("mean", window=7)
+    inside = list(selected)
+    outside = [i for i in range(33) if i not in selected]
+    assert np.array_equal(dataset.pixels[outside], before[outside])
+    assert np.allclose(dataset.pixels[:, 0], before[:, 0])          # Y seulement
+    assert dataset.pixels[inside, 1].std() < before[inside, 1].std()
+    stack.undo()
+    assert np.array_equal(dataset.pixels, before)
+    # sans sélection : toute la courbe ; aperçu du dialogue sans l'ouvrir
+    ctrl.clear_point_selection()
+    from view.points_dialog import PointsDialog
+    dialog = PointsDialog("decimate", ctrl.point_tools["decimate"], ctrl.view)
+    ctrl._point_dialog = dialog
+    ctrl._point_preview({"method": "every", "every": 2, "distance": 2.0})
+    assert dialog.info.text() == "33 points -> 17 (16 retirés)"
+    assert len(ctrl.view.canvas.preview_item.xData) == 18          # 17 points + séparateur
+    ctrl._point_dialog = None
+    dialog.deleteLater()
+    assert not ctrl.open_decimate()                        # sans écran : pas de dialogue
+    assert ctrl.decimate_points("tolerance", distance=50.0)
+    assert len(dataset) < 33 and graph.calibrated
+
+
+def test_pas_de_menu_contextuel_sans_courbe(ctrl):
+    assert ctrl.dataset is None                            # composant neuf : rien à traiter
+    assert not ctrl.canvas_context_menu(QtCore.QPoint(10, 10))
+    assert not ctrl.view.pointsMenu.isVisible()
+
+
+def test_menu_contextuel_de_la_table(ctrl):
+    calibrated(ctrl)
+    for x in (100, 200, 300, 400):
+        click(ctrl, x, 300)
+    view, table = ctrl.view, ctrl.view.table
+    table.resize(300, 200)
+    table.show()
+    QtWidgets.QApplication.processEvents()
+    ctrl.clear_point_selection()
+    ctrl.selected_point = None
+    # clic droit dans la table : le menu s'ouvre, Copier grisé sans sélection
+    from PyQt6 import QtGui
+    pos = QtCore.QPoint(20, 20)                    # événement envoyé par Qt au clic droit
+    QtWidgets.QApplication.sendEvent(table.viewport(), QtGui.QContextMenuEvent(
+        QtGui.QContextMenuEvent.Reason.Mouse, pos, table.viewport().mapToGlobal(pos)))
+    assert view.tableMenu.isVisible() and not view.actionCopyRows.isEnabled()
+    assert [a.text() for a in view.tableMenu.actions()] == ["Sélectionner tout",
+                                                            "Copier la sélection"]
+    view.tableMenu.hide()
+    assert not ctrl.copy_selection()
+    view.actionTableSelectAll.trigger()
+    assert ctrl.point_selection == (0, 1, 2, 3)
+    ctrl.set_point_selection([1, 3])
+    ctrl.options["decimal"] = "."
+    assert ctrl.copy_selection()
+    data = ctrl.dataset.data(ctrl.graph.calibration)
+    lines = QtWidgets.QApplication.clipboard().text().splitlines()
+    assert len(lines) == 2
+    assert [float(v) for v in lines[1].split("\t")] == pytest.approx(data[3].tolist())
+
+
+def test_calculs_limites_a_huit_traces(ctrl):
+    from test_signals import T_END, graph
+    c = document.Component(name="beaucoup")
+    t = np.linspace(0, T_END, 11)
+    for k in range(10):
+        c.graphs.append(graph(f"S{k}", "V", t, np.full_like(t, float(k))))
+    ctrl.set_component(c, None)
+    ctrl.open_signals()
+    sig = ctrl.signals
+    assert len(sig.inputs) == 10 and sig.plotted_count() == 8
+    assert len(sig.shown()) == 8 and sig.hidden == {"S8:S8", "S9:S9"}
+    sig.set_signal_visible("S9", True)                     # refusé : déjà 8
+    assert "S9:S9" in sig.hidden and "8 tracés" in sig.view.statusBar().currentMessage()
+    sig.set_signal_visible("S0", False)
+    sig.set_signal_visible("S9", True)                     # place libérée
+    assert "S9:S9" not in sig.hidden and sig.plotted_count() == 8
+    curve = sig.add_curve(formula="[S1]*2")                # ajoutée, mais pas tracée
+    assert not curve.visible and len(sig.shown()) == 8
+    sig.set_curve(0, Affichée=True)                        # refusé
+    assert not curve.visible
+    assert not sig.root.child("voie0").child("Affichée").value()
+    sig.set_signal_visible("S1", False)
+    sig.set_curve(0, Affichée=True)
+    assert curve.visible and len(sig.shown()) == 8
+    sig.reload()                                           # choix gardés au rechargement
+    assert sig.plotted_count() == 8 and "S0:S0" in sig.hidden

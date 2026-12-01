@@ -137,6 +137,9 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     (`_templates`), mot confronté au vocabulaire (`NAMES`, « nombre unité »,
     « symbole = nombre unité », unité cohérente avec la lettre du symbole), motifs rangés
     par signature ; jusqu'à deux débris ignorés ; caractère large coupé en deux (« ff »).
+    `Vocabulary` (mots attendus, celui des datasheets par défaut) ; polices données par
+    l'appelant (`fonts_`), plusieurs modèles par caractère (le plus proche compte) ; texte
+    clair sur fond sombre : image inversée.
   - `plotimage.py` : graphique en image : `find_plot` -> `PlotArea` (cadre = traits de
     grille de même étendue, graduations = premières bandes d'encre sous le cadre et à sa
     gauche, découpées en étiquettes, prolongées à gauche sans le titre tourné ;
@@ -147,6 +150,67 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     police la plus ressemblante pour tout le graphique ; « . » et « - » par leur forme),
     puis `tick_sequence` : suite linéaire (ou en log10) des positions qui explique le plus
     de graduations (70 % et 3 au moins), extrémités mal lues prises de la suite.
+  - `scope.py` (branche `tektronix`) : capture d'écran d'oscilloscope Tektronix (MSO/MDO,
+    PNG 1024 × 736) -> `ScopeCapture` (`read_capture`), sans moteur d'OCR. Écran dans le
+    cadre orange (`screen_box`) ; grilles 10 × 10 (`find_graticules` : bord haut et ligne
+    centrale pleine largeur à 5 divisions, pointillés de confirmation ; deux grilles = zoom,
+    la plus haute est numérisée) ; voies par la teinte (`channel_masks`, `HUES`, jaune serré
+    contre l'orange du repère ▼) ; panneau (`read_panel` : traits d'encadrés effacés, mots
+    lus par labelread avec la police de l'écran `ressources/fonts/tektronix.npz`, relevée
+    par `tools/tektronix_font.py`, plusieurs modèles par caractère) ; pastilles du panneau
+    (`find_badges`) -> lignes : mesures (« C4 High 11.6a »), échelles (« 200V/div »), zoom
+    (« Z1C1 200V 10.0µs −38.0µs 62.0µs », bornes rendues cohérentes par une base de temps
+    standard `_standard`), curseurs ; zéros par les pastilles pleines du bord gauche
+    (`_zero_badges`), zéro caché sous une autre pastille départagé par la table des mesures
+    (`_hidden_zero`, sinon le niveau où le tracé passe le plus de temps) ; t = 0 au repère ▼
+    (`_trigger_x`) ou par les bornes du zoom (base de temps `TIMEBASE` cherchée dans les
+    mots collés) ; tracés (`_trace`) : par colonne, la tache verticale qui prolonge la
+    précédente (écart à toute la tache précédente ; tache lointaine acceptée seulement après
+    `STUCK` colonnes et si son morceau d'encre est long : étiquettes et repères écartés),
+    médiane + haut / bas de la bande ; étiquettes isolées retirées (`_without_text`),
+    curseurs horizontaux et verticaux retirés d'après leurs valeurs lues (`_cursor_rows`)
+    et par leur forme (`_without_vertical_cursors`), flèches du niveau de déclenchement au
+    bord droit exclues ; contrôle par la table des mesures (`_check`, 3 % de l'écran).
+    Police relevée sur 6 captures (la 7e gardée pour la validation). Courbes superposées
+    (même niveau, même allure) : laissées à l'utilisateur. `to_component` : un `Graph` par
+    voie sur la même image, `channel_calibration` (orthonormée : bords de la grille en
+    temps, zéro et 5 divisions en valeur) ; `looks_like_capture` (cadre orange + grille).
+    Voies REF / MATH : à faire.
+  - `signals.py` (branche `tektronix`, O5) : calculs entre signaux sur les courbes d'un
+    composant (temps en abscisse), moteur de formules (`SignalInterpreter` : `deriv`,
+    `integ` (cumulée ou entre t1 et t2), `mean`, `rms`, `pkpk`, `movavg` ; `t` / `time`).
+    `component_signals` : « Graphique:Courbe », « Graphique » (une seule courbe),
+    « Courbe » (nom unique). Base de temps (GLviewer `model/computed.py`) : le plus fin des
+    signaux utilisés sur leur intervalle commun, ou pas propre (`MAX_POINTS`) ; nan hors
+    intervalle ; signal plus lent et trous signalés. Unité saisie, sinon déduite
+    (`_Analyser` de formules.units ; deriv / integ ÷ / × s, unité nommée : W·s -> J).
+    `ComputedCurve` dans `Component.computed` (projet seulement, hors pile) ;
+    `evaluate_all` : une voie peut utiliser les voies du dessus par leur nom.
+    Courbes de composants : `curve([nom]; x)` ; `CurveTables` (composant ouvert d'abord,
+    puis librairie lue au premier besoin par `compare.load_files`), noms par `curve_keys`
+    ([Réf], [Réf:Courbe], [Réf:Graphique], [Réf:Graphique:Courbe], sans référence pour le
+    composant ouvert) ; premier argument hors des signaux (`_curve_calls`) ; x converti
+    vers l'unité de l'axe X (`_curve_inputs`), interpolé par `compare.value_at` (log sur
+    un axe log, nan hors plage) ; unité = axe Y. Option `curve([nom]; y; inverse)`
+    (identifiant de `CURVE_OPTIONS` en 3e argument, hors des noms) : `inverse` = axes
+    échangés, courbe strictement monotone exigée. Paramètres « symbole; valeur » après x
+    (`_curve_call` -> `CurveCall`, ordre libre, valeur constante) : un nom désigne une
+    liste de courbes (`curve_keys` : [Réf] = toutes, [Réf:Graphique], [Réf:Courbe]),
+    `select` garde celle dont les paramètres concordent (`curve_parameters` : « symbole =
+    nombre unité » de la condition puis du nom, en SI ; `parameter_key` sans casse ni
+    indices, Tvj = Tj), sinon erreur qui liste les valeurs (`_choices`). Valeur absente
+    encadrée : `select` récursif sur les deux valeurs voisines puis `blend` (y linéaire
+    en paramètre à x fixé, log sur un axe Y log, abscisses des deux courbes sur la plage
+    commune ; bilinéaire pour deux paramètres ; note dans les avertissements). Champs
+    `Dataset.temperature` / `voltage` (PLECS) non lus : pas dans la fiche. Conditions :
+    dans formules 0.2 (comparaisons, and / or / not, `if(c; a; b = nan)`, constante nan),
+    rien de propre ici.
+  - `pointops.py` : décimer / lisser une partie des points d'une courbe (indices
+    sélectionnés, traités par morceaux contigus `runs`). `decimate` -> masque des points
+    gardés (1 sur n, Douglas-Peucker perpendiculaire `extraction.simplify_mask`,
+    espacement minimal ; en pixels, bouts de chaque morceau gardés) ; `smooth` : Y seuls,
+    coordonnées calibrées données par l'appelant, filtre (moyenne, Savitzky-Golay,
+    médiane ; fenêtre impaire) calculé sur toute la courbe puis recopié sur la sélection.
   - `compare.py` : comparaison entre composants de tous types. Courbes regroupées par
     dimensions physiques (X, Y) de leurs unités (`formules.units`), sinon par noms des
     grandeurs ; `Frame` : unités communes (celles de la première courbe) ; valeurs au
@@ -156,6 +220,20 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
 - `view/compare_window.py` + `controller/compare_controller.py` : fenêtre de comparaison
   non modale, enfant de la fenêtre principale, créée une fois (`MainController.open_compare`),
   composant ouvert lu par `weakref.WeakMethod`, réglages partagés (`options`).
+- `view/signals_window.py` + `controller/signals_controller.py` : fenêtre « Calculs entre
+  signaux » (Ctrl+Shift+M), non modale, créée une fois (`MainController.open_signals`),
+  contrôleur principal lu par `weakref.ref` ; interface des voies calculées de loggerFPGA
+  (ParameterTree : nom, formule, unité, base de temps, pas, couleur, affichée, état,
+  supprimer ; `set_curve` pour les tests) ; axes d'ordonnées multiples (`view/y_axes.py`,
+  repris de loggerFPGA `controller/y_axes.py` sans l'alignement des zéros : `AxisScale` =
+  ViewBox sous la principale + axe dans une colonne réservée, relation affine avec l'axe
+  principal ; modes unit / channel / single / split) ; arbre « Échelle » de l'axe choisi
+  (auto, min, max, graduations, grille ; `self.scales` par clé d'axe, session seulement ;
+  `set_scale` pour les tests) ; Y libre borné en dézoom (`zoom.limit_y_free`) ; curseur
+  commun, valeurs lues ; relue à chaque commande de la pile et à `refresh_all` si visible.
+  `MAX_SHOWN` = 8 tracés (signaux cochés + voies affichées, `plotted_count`) : nouveaux
+  signaux (`seen`) décochés au-delà, cocher / afficher refusé (`_full`, barre d'état),
+  voie ajoutée non affichée ; `shown()` coupé à 8 (projet relu).
 - `view/pdf_import_dialog.py` : import d'une datasheet PDF : identité modifiable, partie
   (module), table cochable avec caractéristique et rôle PLECS (liste par ligne, écrit
   dans `Graph.plecs_role`), aperçu et détail ; graphique en image : graduations
@@ -164,6 +242,11 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   dialogue ; sans écran : graphiques de la partie `part`, la première par défaut) :
   nouveau composant sans fichier, marqué modifié, pile vidée (comme une ouverture).
   Commande grisée sans les paquets.
+- `view/scope_import_dialog.py` : import d'une capture Tektronix (voies cochables, nom,
+  échelle, unité, base de temps modifiables ; aperçu des tracés lus). `MainController.
+  open_scope` / `import_scope(array, nom, choose)` (sans écran : toutes les voies) : nouveau
+  composant sans fichier ; `_scope_wanted` : une image ouverte, glissée ou collée reconnue
+  comme capture -> question (sans écran : `view.answer`).
 - `view/library_panel.py` (dock « Librairie » de la fenêtre principale, actions créées
   par `MainWindow`) + `controller/library_controller.py` (lecture, table filtrée et triée,
   sélection). Publier, ouvrir, comparer, supprimer : `MainController` (`publish`,
@@ -195,6 +278,19 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   `rebuild_tree` : met à jour sur place quand la structure est la même (pas de saut) ;
   ne remet la sélection que si l'élément courant n'est pas le bon (sinon Ctrl+clic, où
   Qt change l'élément courant avant d'inverser sa sélection, serait défait).
+  Sélection par zone : `ImageCanvas.area_selected` (Ctrl + glisser, filtre de la scène,
+  tous les modes sauf calibration ; Maj : ajout) -> `select_area` ; `point_selection`
+  (tuple d'indices, vidé à chaque changement de courbe / de points) ; table en lignes
+  multiples (`table_selection_changed`, `_select_rows` par `QItemSelection` : `selectRow`
+  lirait Ctrl / Maj enfoncés). `PointsCommand` : sélection avant / après = indice ou tuple.
+  `delete_points`, `decimate_points`, `filter_points` (pour les tests),
+  `_open_point_tool` (`view/points_dialog.py`, aperçu `canvas.set_preview`, réglages
+  `point_tools` de la session ; pas de dialogue sans écran). Clic droit sur l'image
+  (`GraphicsScene.sigMouseClicked` : clic sans glisser, le glisser droit reste au zoom) ->
+  `ImageCanvas.context_menu` -> `canvas_context_menu` : `MainWindow.pointsMenu` (le menu
+  de la barre) si une courbe ou des points sont choisis. Table : menu contextuel
+  (`MainWindow.tableMenu`, `table_context_menu`) « Sélectionner tout » / « Copier la
+  sélection » (`copy_selection`, `selected_rows`), aussi Ctrl+A / Ctrl+C dans la table.
   `follow_curve` (mode `Mode.FOLLOW`, touche F) : remplace les points de la courbe choisie,
   ou les complète bout à bout (Maj, `extraction.chain`) ; couleur de la courbe retenue.
 - `controller/commands.py` : annuler / refaire (`QUndoStack` du contrôleur, mécanisme de
@@ -206,7 +302,8 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   `set_dirty()` ; l'étoile du titre = hors pile ou pile non propre.
 - `tests/` : `test_model.py` (calculs), `test_plecs.py`, `test_compare.py`, `test_zoom.py`,
   `test_library.py`, `test_pdfimport.py`, `test_datasheet.py`, `test_plotimage.py`,
-  `test_curvetrace.py` (relevé, légende, lecture des mots),
+  `test_curvetrace.py` (relevé, légende, lecture des mots), `test_pointops.py`, `test_scope.py` (capture
+  Tektronix synthétique, texte du panneau donné), `test_signals.py` (calculs entre signaux),
   `test_gui.py`
   (contrôleurs sans écran).
 
