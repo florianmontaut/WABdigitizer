@@ -192,3 +192,67 @@ def test_courbe_reciproque(tmp_path):
     r = evaluate(ComputedCurve(formula="curve([BOSSE]; 900; inverse)"), volts,
                  CurveTables(None, tmp_path))
     assert "monotone" in r.error
+
+
+def output_characteristic():
+    """Vce(Ic) linéaire : 4 courbes, VGE (nom) 15 / 18 V × Tj (condition) 25 / 150 °C."""
+    cal = AxisCalibration((0, 1000), (1000, 1000), (0, 1000), (0, 0), 0, 100, 0, 10)
+    g = Graph("Sortie", calibration=cal, x_axis=Axis("IC", "A"), y_axis=Axis("VCE", "V"))
+    for vge in (15, 18):
+        for tj in (25, 150):
+            slope = 0.02 * (1 + tj / 100) * 15 / vge            # V/A
+            pixels = np.array([[0, 1000], [1000, 1000 - 100 * slope * 100]])
+            g.datasets.append(Dataset(f"V_GE = {vge} V", pixels=pixels,
+                                      condition=f"Tvj = {tj} °C, IC = 500 mA"))
+    return Component(name="IGBT", part_number="IKW40", category="IGBT", graphs=[g])
+
+
+def test_courbe_choisie_par_ses_parametres(tmp_path):
+    from model import library
+    from model.signals import CurveTables
+    library.publish(output_characteristic(), tmp_path)
+    tables = CurveTables(None, tmp_path)
+
+    def value(formula):
+        r = evaluate(ComputedCurve(formula=formula), courant(), tables)
+        assert r.ok, r.error
+        return r.value
+
+    assert value("curve([IKW40]; 50; vge; 15; TJ; 25)") == pytest.approx(0.02 * 1.25 * 50)
+    assert value("curve([IKW40:Sortie]; 50; Tj; 150; VGE; 18)") == pytest.approx(
+        0.02 * 2.5 * 15 / 18 * 50)
+    assert value("curve([IKW40]; 50; Ic; 0.5; VGE; 15; Tj; 25)") > 0   # 500 mA = 0,5 A
+    # réciproque d'une courbe choisie
+    assert value("curve([IKW40]; 1.25; VGE; 15; Tj; 25; inverse)") == pytest.approx(50)
+    # plusieurs courbes : comment préciser
+    r = evaluate(ComputedCurve(formula="curve([IKW40]; 50; VGE; 15)"), courant(), tables)
+    assert "2 courbes" in r.error and "Tvj = 25 °C | Tvj = 150 °C" in r.error
+    r = evaluate(ComputedCurve(formula="curve([IKW40]; 50)"), courant(), tables)
+    assert "4 courbes" in r.error and "V_GE = 15 V | V_GE = 18 V" in r.error
+    # valeur absente, symbole inconnu, valeur manquante, valeur non constante
+    r = evaluate(ComputedCurve(formula="curve([IKW40]; 50; VGE; 12)"), courant(), tables)
+    assert "aucune courbe à VGE = 12" in r.error and "V_GE = 18 V" in r.error
+    r = evaluate(ComputedCurve(formula="curve([IKW40]; 50; VGS; -5)"), courant(), tables)
+    assert "VGS inconnu" in r.error
+    r = evaluate(ComputedCurve(formula="curve([IKW40]; 50; VGE)"), courant(), tables)
+    assert "valeur manquante" in r.error
+    r = evaluate(ComputedCurve(formula="curve([IKW40]; 50; VGE; [Current])"), courant(),
+                 tables)
+    assert "un nombre est attendu" in r.error
+
+
+def test_condition_if_avec_une_courbe(tmp_path):
+    """Tension de la varistance seulement quand le courant descend (formules 0.2)."""
+    from model import library
+    from model.signals import CurveTables
+    library.publish(varistor(), tmp_path)
+    t = np.linspace(0, 4e-3, 5)
+    signals = {"Current": Signal("Current", t, np.array([1, 100, 10, 1, 0.1]), "A", "s")}
+    r = evaluate(ComputedCurve(formula="if(deriv([Current]) < 0 and [Current] >= 1; "
+                                       "curve([S25K420]; [Current]))"),
+                 signals, CurveTables(None, tmp_path))
+    assert r.ok and r.unit == "V"
+    assert np.isnan(r.y[[0, 4]]).all()                        # montée ; sous 1 A
+    assert r.y[2:4] == pytest.approx([np.sqrt(900 * 1100), 900])
+    r = evaluate(ComputedCurve(formula="if(t > 2e-3; [Current]; 0)"), signals)
+    assert r.y.tolist() == [0, 0, 0, 1, 0.1] and r.unit == "A"

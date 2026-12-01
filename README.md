@@ -208,6 +208,9 @@ numérisation : formules sur les courbes du composant ouvert (graphiques calibr�
 | `mean`, `rms`, `pkpk` (`x` ou `x; t1; t2`) | moyenne, valeur efficace, crête-crête (nombres) |
 | `curve([S25K420]; [CH4])` | caractéristique d'un composant : tension de la varistance au courant de CH4 (V) |
 | `curve([S25K420]; [CH1]; inverse)` | courbe réciproque : courant de la varistance à la tension de CH1 (A) |
+| `curve([IKW40N120:Sortie]; [CH4]; VGE; 15; Tj; 150)` | courbe d'un réseau choisie par ses paramètres |
+| `if(deriv(movavg([CH4]; 25)) < 0; curve([S25K420]; [CH4]))` | condition : tension de la varistance seulement quand le courant descend (sinon rien) |
+| `if(t > 2.1e-3 and [CH4] > 1; [CH1]; 0)` | `< <= > >= == !=`, `and or not`, `if(condition; si vrai; si faux)` (si faux omis : rien, `nan`) |
 
 Signaux entre crochets : `[Vce]` (graphique d'une seule courbe, ou courbe de nom unique),
 `[Graphique:Courbe]` ; `t` (ou `time`) : le temps en s ; fonctions de formules (`sin`,
@@ -220,7 +223,11 @@ courbes du composant ouvert aussi sans référence, et elles passent avant la li
 Interpolation dans l'espace de la courbe (log sur un axe log), rien hors de la plage
 relevée (`abs(...)` pour un courant négatif) ; x converti dans l'unité de l'axe X de la
 courbe (mA -> A), résultat dans l'unité de son axe Y. Option `inverse` (3e argument) :
-courbe réciproque x(y), axes échangés, pour une courbe strictement monotone. La
+courbe réciproque x(y), axes échangés, pour une courbe strictement monotone.
+Paramètres « symbole; valeur » (`VGE; 15`, `Tj; 150`, dans n'importe quel ordre, nombres
+en SI) : choisissent une courbe d'un réseau d'après sa condition ou son nom
+(« VGE = 15 V, Tj = 150 °C » ; sans casse ni indices, Tvj = Tj). Un nom qui désigne
+plusieurs courbes sans les départager donne une erreur qui liste les valeurs possibles. La
 librairie est relue par
 **Actualiser**.
 

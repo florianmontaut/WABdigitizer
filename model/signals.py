@@ -15,7 +15,8 @@ Désignation des signaux (courbes d'un graphique calibré, en unités physiques)
     [P]            voie calculée définie plus haut dans la liste
     time, t        temps (abscisse, s)
 Fonctions de formules : sin cos tan exp log log10 sqrt abs, max min sum avg, tables
-interp / steps. Ajoutées (abscisses irrégulières, temps réel des points) :
+interp / steps, conditions (formules 0.2) : < <= > >= == !=, and / or / not,
+if(condition; si vrai; si faux = nan), constante nan. Ajoutées (abscisses irrégulières, temps réel des points) :
     deriv(x)                  dérivée
     integ(x)                  intégrale cumulée depuis le début
     integ(x; t1; t2)          intégrale entre deux instants (nombre)
@@ -27,6 +28,8 @@ interp / steps. Ajoutées (abscisses irrégulières, temps réel des points) :
                               ouvert ou de la librairie (curve([S25K420]; [Current]))
     curve([courbe]; y; inverse)  courbe réciproque x(y) (courbe strictement monotone) :
                               courant de la varistance à sa tension
+    curve([courbe]; x; VGE; 15; Tj; 125)  courbe choisie par ses paramètres (condition
+                              ou nom de la courbe : « VGE = 15 V, Tj = 125 °C »)
 
 Courbes de composants (curve) : [Référence] (composant d'une seule courbe),
 [Référence:Courbe], [Référence:Graphique], [Référence:Graphique:Courbe] ; les courbes du
@@ -42,6 +45,7 @@ signaux plus lents signalés. Unité : saisie, sinon déduite de la formule (ana
 dimensionnelle de formules ; deriv / integ divisent / multiplient par s).
 """
 import dataclasses
+import re
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
@@ -68,10 +72,12 @@ CURVE_OPTIONS = ("inverse",)            # curve([courbe]; y; inverse) : courbe r
 FUNCTIONS_HELP = (
     "Signaux entre crochets : [Vce], [Graphique:Courbe] ; time ou t : temps (s). "
     "Fonctions : sin cos tan exp log log10 sqrt abs ; max min sum avg ; interp, steps ; "
+    "conditions : < <= > >= == !=, and or not, if(condition; si vrai; si faux), nan ; "
     + " ; ".join(f"{n} ({t})" for n, (_, t) in EXTRA_FUNCTIONS.items())
     + " ; curve([Référence]; x) (courbe d'un composant ouvert ou de la librairie : "
     "[Référence], [Référence:Courbe], [Référence:Graphique:Courbe] ; "
-    "curve([Référence]; y; inverse) : courbe réciproque). "
+    "curve([Référence]; y; inverse) : courbe réciproque ; "
+    "curve([Référence]; x; VGE; 15) : courbe à VGE = 15 V). "
     "Arguments séparés par « ; » (integ(x; t1; t2)), nombres en unités SI (2e-6).")
 
 
@@ -176,27 +182,98 @@ def _find(signals: dict, name: str):
 # ================================================================ courbes de composants
 def curve_keys(curves: list, prefix: str = "") -> dict:
     """
-    Noms d'une courbe d'un composant (courbes de compare.curves_of) : Graphique:Courbe,
-    Courbe si son nom est unique, Graphique s'il n'a qu'une courbe, et le composant seul
-    s'il n'en a qu'une ; chacun précédé de « prefix: » si prefix est donné.
+    Noms -> courbes désignées (courbes de compare.curves_of d'un composant) :
+    Graphique:Courbe, Courbe (courbes de ce nom), Graphique (ses courbes), et le composant
+    seul (toutes ses courbes) quand prefix est donné ; chacun précédé de « prefix: ».
+    Un nom qui désigne plusieurs courbes se précise par leurs paramètres (select).
     """
-    names = [c.name for c in curves]
-    graphs = [c.graph for c in curves]
     out = {}
 
-    def add(key, curve):
-        out.setdefault(f"{prefix}:{key}" if prefix and key else prefix or key, curve)
+    def add(key, selected):
+        out.setdefault(f"{prefix}:{key}" if prefix and key else prefix or key, selected)
 
     for curve in curves:
-        add(f"{curve.graph}:{curve.name}", curve)
+        add(f"{curve.graph}:{curve.name}",
+            [c for c in curves if c.graph == curve.graph and c.name == curve.name])
     for curve in curves:
-        if names.count(curve.name) == 1:
-            add(curve.name, curve)
-        if graphs.count(curve.graph) == 1:
-            add(curve.graph, curve)
-    if len(curves) == 1 and prefix:
-        add("", curves[0])
+        add(curve.name, [c for c in curves if c.name == curve.name])
+        add(curve.graph, [c for c in curves if c.graph == curve.graph])
+    if prefix and curves:
+        add("", list(curves))
     return out
+
+
+# « VGE = 15 V », « Tvj=150°C », « IC = 100 mA » : symbole, nombre, unité
+PAIR = re.compile(r"([A-Za-z][\w()]*)\s*=\s*([-+−]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?)\s*"
+                  r"([a-zA-Zµ°Ω]*)")
+SYMBOL_ALIASES = {"tvj": "tj", "tvjop": "tj", "tjop": "tj"}
+
+
+def parameter_key(symbol: str) -> str:
+    """Symbole comparable : sans casse, sans indices (V_GE = VGE = Vge), Tvj = Tj."""
+    key = re.sub(r"[\s_()]", "", symbol).casefold()
+    return SYMBOL_ALIASES.get(key, key)
+
+
+def curve_parameters(curve) -> dict:
+    """
+    Paramètres d'une courbe lus dans sa condition puis dans son nom (« VGE = 15 V,
+    Tj = 25 °C ») : clé -> (texte, valeur en SI ; préfixe appliqué : 100 mA -> 0,1).
+    """
+    out = {}
+    for text in (curve.condition, curve.name):
+        for symbol, number, unit in PAIR.findall(text or ""):
+            value = float(number.replace("−", "-").replace(",", "."))
+            if unit:
+                try:
+                    value *= units.parse_unit(unit).scale
+                except units.UnitError:
+                    pass
+            label = f"{symbol} = {number}" + (f" {unit}" if unit else "")
+            out.setdefault(parameter_key(symbol), (label, value))
+    return out
+
+
+def _same(a: float, b: float) -> bool:
+    return abs(a - b) <= 1e-6 * max(abs(a), abs(b)) + 1e-15
+
+
+def _choices(curves) -> str:
+    """« VGE = 8 V, 15 V ; Tj = 25 °C » : valeurs qui distinguent les courbes."""
+    found = {}
+    for curve in curves:
+        for key, (label, _) in curve_parameters(curve).items():
+            found.setdefault(key, [])
+            if label not in found[key]:
+                found[key].append(label)
+    parts = [" | ".join(labels) for labels in found.values() if len(labels) > 1]
+    return " ; ".join(parts)
+
+
+def select(curves: list, ref: str, wanted: list):
+    """
+    La courbe désignée par [ref] et les paramètres (symbole, valeur SI) donnés : une
+    seule doit convenir, sinon FormulaError qui dit comment préciser.
+    """
+    chosen = list(curves)
+    for symbol, value in wanted:
+        key = parameter_key(symbol)
+        keep = [c for c in chosen if key in curve_parameters(c)
+                and _same(curve_parameters(c)[key][1], value)]
+        if not keep:
+            known = sorted({curve_parameters(c)[key][0] for c in chosen
+                            if key in curve_parameters(c)})
+            raise FormulaError(f"curve([{ref}]) : aucune courbe à {symbol} = {value:g} ("
+                               + (", ".join(known) if known else f"{symbol} inconnu des "
+                                  "conditions de ces courbes") + ")")
+        chosen = keep
+    if len(chosen) > 1:
+        names = ", ".join(f"[{c.graph}:{c.name}]" for c in chosen[:6])
+        hint = _choices(chosen)
+        raise FormulaError(f"curve([{ref}]) : {len(chosen)} courbes ({names}) ; précisez "
+                           + (f"un paramètre, curve([{ref}]; x; symbole; valeur) : {hint}"
+                              if hint else "la courbe, [Référence:Graphique:Courbe]"))
+    return chosen[0]
 
 
 class CurveTables:
@@ -223,8 +300,8 @@ class CurveTables:
                 self._local = curve_keys(curves)
                 reference = sheet.get("part_number") or sheet.get("name")
                 if reference:
-                    for key, curve in curve_keys(curves, reference).items():
-                        self._local.setdefault(key, curve)
+                    for key, selected in curve_keys(curves, reference).items():
+                        self._local.setdefault(key, selected)
         return self._local
 
     @property
@@ -240,22 +317,69 @@ class CurveTables:
                 for curve in curves:
                     by_source.setdefault(curve.source, []).append(curve)
                 for group in by_source.values():
-                    for key, curve in curve_keys(group, group[0].component).items():
-                        self._library.setdefault(key, curve)
+                    for key, selected in curve_keys(group, group[0].component).items():
+                        self._library.setdefault(key, selected)
         return self._library
 
     def find(self, name: str):
-        """Courbe désignée (compare.Curve) ou None : composant ouvert d'abord."""
+        """Courbes désignées ([compare.Curve]) ou None : composant ouvert d'abord."""
         return _find(self.local, name) or _find(self.library, name)
 
     def names(self) -> list:
         return list(dict.fromkeys([*self.local, *self.library]))
 
 
+@dataclass
+class CurveCall:
+    """Appel curve([nom]; x; ...) lu dans la formule."""
+    node: FuncNode
+    options: set
+    parameters: list                    # [(symbole, valeur)]
+
+
+def _constant(node, what: str) -> float:
+    try:
+        value = formules.evaluate(node, {})
+    except FormulaError:
+        value = None
+    if value is None or np.ndim(value) != 0:
+        raise FormulaError(f"{what} : un nombre est attendu")
+    return float(value)
+
+
+def _curve_call(node: FuncNode) -> CurveCall:
+    """
+    curve([nom]; x), puis des options (inverse) et des paramètres « symbole; valeur »
+    (VGE; 15 ; Tj; 125), dans n'importe quel ordre.
+    """
+    args = node.args
+    if len(args) < 2 or not isinstance(args[0], ChannelNode):
+        raise FormulaError("curve([courbe]; x) : une courbe entre crochets puis "
+                           "l'abscisse, séparées par « ; »")
+    options, parameters = set(), []
+    rest = list(args[2:])
+    while rest:
+        item = rest.pop(0)
+        if not isinstance(item, formules.VariableNode):
+            raise FormulaError(f"curve([{args[0].name}]; x; ...) : option ("
+                               + ", ".join(CURVE_OPTIONS) + ") ou paramètre « symbole; "
+                               "valeur » attendu (VGE; 15)")
+        if item.name.lower() in CURVE_OPTIONS:
+            options.add(item.name.lower())
+            continue
+        if not rest:
+            raise FormulaError(f"curve([{args[0].name}]) : valeur manquante après "
+                               f"{item.name} (« {item.name}; 15 ») ; options possibles : "
+                               + ", ".join(CURVE_OPTIONS))
+        parameters.append((item.name, _constant(rest.pop(0), f"valeur de {item.name}")))
+    return CurveCall(node, options, parameters)
+
+
 def _curve_calls(tree) -> tuple:
     """
     (identifiants, signaux entre crochets, appels curve) de la formule : le premier
-    argument de curve désigne une courbe, pas un signal.
+    argument de curve désigne une courbe, les suivants l'abscisse puis des options et
+    paramètres, qui ne sont pas des signaux.
     """
     names, channels, calls = set(), set(), []
 
@@ -268,14 +392,7 @@ def _curve_calls(tree) -> tuple:
         elif isinstance(node, FuncNode):
             args = node.args
             if node.func.lower() == CURVE:
-                if len(args) not in (2, 3) or not isinstance(args[0], ChannelNode):
-                    raise FormulaError("curve([courbe]; x) : une courbe entre crochets puis "
-                                       "l'abscisse, séparées par « ; »")
-                if len(args) == 3 and not (isinstance(args[2], formules.VariableNode)
-                                           and args[2].name.lower() in CURVE_OPTIONS):
-                    raise FormulaError("curve([courbe]; x; option) : options possibles : "
-                                       + ", ".join(CURVE_OPTIONS))
-                calls.append(node)
+                calls.append(_curve_call(node))
                 args = args[1:2]
             for arg in args:
                 walk(arg)
@@ -290,19 +407,22 @@ def _curve_calls(tree) -> tuple:
 
 def _curve_inputs(calls, tables, input_units: dict, warnings: list) -> dict:
     """
-    id(appel) -> (courbe, facteur appliqué à x) : x converti dans l'unité de l'axe X de
-    la courbe quand les dimensions concordent (mA -> A), signalé sinon.
+    id(appel) -> (courbe, facteur appliqué à x) : courbe choisie par son nom et ses
+    paramètres, réciproque si demandé ; x converti dans l'unité de l'axe X de la courbe
+    quand les dimensions concordent (mA -> A), signalé sinon.
     """
     out = {}
-    for node in calls:
+    for call in calls:
+        node = call.node
         ref = node.args[0].name
-        curve = tables.find(ref) if tables is not None else None
-        if curve is None:
+        curves = tables.find(ref) if tables is not None else None
+        if not curves:
             known = tables.names() if tables is not None else []
             shown = ", ".join(f"[{k}]" for k in known[:12]) + (" ..." if len(known) > 12
                                                                else "")
             raise FormulaError(f"courbe inconnue : [{ref}] (courbes : {shown or 'aucune'})")
-        if len(node.args) == 3:                         # seule option : inverse
+        curve = select(curves, ref, call.parameters)
+        if "inverse" in call.options:
             curve = inverse(curve, ref)
         factor = 1.0
         analyser = _Analyser(input_units)
