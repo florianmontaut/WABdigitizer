@@ -259,3 +259,51 @@ def test_valeurs_des_etiquettes_dans_l_ordre():
     low = np.column_stack([x, 300 - x])
     scores = pdfimport._magnitudes([low, early, late])
     assert scores[1] > scores[2] > scores[0]
+
+
+def test_zones_designees_a_la_main(pdf, tmp_path):
+    draft = pdfimport.prepare(pdf, dpi=100)
+    auto = len(draft.graphs)
+    out, loss = draft.graphs[0].found, draft.graphs[1].found
+    assert pdfimport.page_count(pdf) == 2
+    image, origin = pdfimport.render_page(pdf, 2, 72)
+    crop = pdfimport.crop_image(image, origin, out.frame, 72)
+    x0, y0, x1, y1 = out.frame
+    assert abs(crop.shape[1] - (x1 - x0)) <= 2 and abs(crop.shape[0] - (y1 - y0)) <= 2
+    with pytest.raises(PdfImportError, match="absente"):
+        pdfimport.render_page(pdf, 3)
+    # légende numérotée la plus proche, conditions qui la suivent
+    assert pdfimport.zone_caption(pdf, 2, loss.frame) == ["Figure 2. Switching losses",
+                                                          "VCE = 600 V, Tj = 150 °C"]
+    # graphique vectoriel dans la zone : lu comme par l'extraction automatique
+    added = draft.add_zone(2, pdfimport.margin_box(out.frame))
+    assert len(added) == 1 and added[0].manual and draft.graphs[-1] is added[0]
+    graph = added[0].graph
+    assert graph.calibrated and sorted(d.name for d in graph.datasets) == sorted(CURVES)
+    assert graph.name == "Figure 1. Typical output characteristics"
+    assert "zone désignée à la main" in added[0].warnings
+    # zone sans graphique : l'image seule, à calibrer dans l'application
+    (blank,) = draft.add_zone(1, (100, 300, 400, 500))
+    assert not blank.graph.calibrated and blank.graph.name == "Page 1, zone 1"
+    h, w = blank.graph.image.shape[:2]                             # 300 × 200 pt à 200 dpi
+    assert abs(h - 556) <= 1 and abs(w - 833) <= 2
+    assert any("pas de graphique reconnu" in w for w in blank.warnings)
+    component, _ = draft.component([auto, auto + 1])
+    assert len(component.graphs) == 2
+    draft.remove(blank)
+    assert len(draft.graphs) == auto + 1 and all(g is not blank for g in draft.graphs)
+    with pytest.raises(PdfImportError, match="petite"):
+        draft.add_zone(1, (100, 100, 101, 101))
+
+
+def test_pdf_sans_graphique_en_saisie_manuelle(tmp_path):
+    import matplotlib.pyplot as plt
+    with matplotlib.rc_context({"pdf.fonttype": 42}):
+        fig = plt.figure(figsize=(8.27, 11.7))
+        fig.text(0.1, 0.9, "Datasheet : texte seulement")
+        fig.savefig(tmp_path / "texte.pdf")
+        plt.close(fig)
+    draft = pdfimport.prepare(tmp_path / "texte.pdf", empty_ok=True)
+    assert draft.graphs == [] and draft.parts == ["Composant"]
+    (dg,) = draft.add_zone(1, (50, 400, 500, 700))
+    assert draft.parts == ["Composant"] and dg.part == "Composant"

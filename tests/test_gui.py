@@ -866,6 +866,67 @@ def test_dialogue_d_import_pdf(tmp_path):
     app.processEvents()
 
 
+def test_saisie_manuelle_des_graphiques(tmp_path):
+    pytest.importorskip("pdfminer")
+    pytest.importorskip("pypdfium2")
+    pytest.importorskip("matplotlib")
+    from PyQt6 import QtTest
+    from model import pdfimport
+    from test_pdfimport import datasheet
+    from view.pdf_import_dialog import PdfImportDialog
+    from view.pdf_zones_dialog import PdfZonesDialog
+    pdf = datasheet(tmp_path / "essai.pdf")
+    draft = pdfimport.prepare(pdf, dpi=100)
+    app = QtWidgets.QApplication.instance()
+    dialog = PdfImportDialog(draft)
+    auto, manual = dialog._zones()
+    assert len(auto) == 2 and manual == []                 # Eon / Eoff : un seul cadre
+    zones = PdfZonesDialog(pdf, auto, manual, start_page=2)
+    zones.resize(900, 1100)
+    zones.show()
+    app.processEvents()
+    zones.view.fit_width()
+    assert zones.page == 2 and len(zones.view.zone_items) == 2   # zones grisées de la page
+    # cadre tracé à la souris autour du premier graphique (graduations comprises)
+    out = draft.graphs[0].found.frame
+    box = (out[0] - 40, out[1] - 45, out[2] + 30, out[3] + 10)     # dans la page (324 pt)
+    rect = zones.to_rect(box)
+    view = zones.view
+    a = view.mapFromScene(rect.topLeft())
+    b = view.mapFromScene(rect.bottomRight())
+    Button = QtCore.Qt.MouseButton
+    QtTest.QTest.mousePress(view.viewport(), Button.LeftButton, pos=a)
+    QtTest.QTest.mouseMove(view.viewport(), b)
+    QtTest.QTest.mouseRelease(view.viewport(), Button.LeftButton, pos=b)
+    assert len(zones.zones) == 1 and zones.zones[0][0] == 2
+    assert np.allclose(zones.zones[0][1], box, atol=1.5)
+    # second cadre sur la page 1, retiré au clic droit
+    zones.show_page(1)
+    zones.add_zone(1, (100, 300, 400, 500))
+    centre = view.mapFromScene(zones.to_rect((100, 300, 400, 500)).center())
+    QtTest.QTest.mouseClick(view.viewport(), Button.RightButton, pos=centre)
+    assert len(zones.zones) == 1
+    QtTest.QTest.mouseClick(view.viewport(), Button.RightButton, pos=centre)   # rien dessous
+    assert len(zones.zones) == 1
+    zones.add_zone(1, (100, 300, 400, 500))
+    result = zones.result_zones()
+    zones.close()
+    # retour au dialogue d'import : deux graphiques ajoutés, cochés, marqués « manuel »
+    assert dialog.apply_zones(result) == []
+    assert dialog.table.rowCount() == 5 and dialog.selected() == [0, 1, 2, 3, 4]
+    assert dialog.table.item(3, 2).text().endswith("(manuel)")
+    assert dialog.table.item(4, 7).text() == "0 (image)"          # à relever dans l'application
+    assert "2 désigné(s) à la main" in dialog.summary.text()
+    # nouvelle saisie : une zone manuelle retirée
+    auto, manual = dialog._zones()
+    assert len(manual) == 2
+    assert dialog.apply_zones([manual[0]]) == [] and dialog.table.rowCount() == 4
+    assert [dg.manual for dg in draft.graphs] == [False, False, False, True]
+    dialog.deleteLater()
+    zones.deleteLater()
+    app.processEvents()
+
+
 def test_dialogue_d_import_graphique_en_image(tmp_path):
     pytest.importorskip("pdfminer")
     pytest.importorskip("pypdfium2")

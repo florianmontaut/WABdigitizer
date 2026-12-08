@@ -103,6 +103,15 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     orthonormée sur `PlotArea.markers()`. Légendes : `_match_captions` choisit les paires
     de la moins chère à la plus chère (écart vertical + largeur non recouverte) ;
     `reading_order` : rangées puis gauche à droite.
+    Saisie manuelle : `Draft.add_zone(page, cadre, partie)` (cadre en points du PDF) ->
+    `_vector_zone` (analyse vectorielle réduite aux caractères et tracés de la zone,
+    `_analyse_items` sans filtre de cadre de page), sinon `_raster_job` sur la découpe
+    à 200 dpi (`render_page`, `crop_image`), sinon graphique de l'image seule (non
+    calibré, « Courbe 1 » vide) ; `DraftGraph.manual` ; légende par `zone_caption`
+    (légende numérotée `FIGURE` à 110 pt et lignes serrées qui la suivent, sinon lignes
+    voisines) ; `Draft.remove` ; `prepare(empty_ok=True)` : brouillon vide (PDF scanné).
+    Comparer les `DraftGraph` par identité (`is`) : dataclass dont `__eq__` compare les
+    images numpy.
     Corpus de mise au point (fichiers de l'utilisateur, jamais versionnés) : voir la
     mémoire du projet ; `tests/test_pdfimport.py` fabrique ses PDF avec matplotlib.
   - `datasheet.py` : sens d'une datasheet, règles explicites sur le texte (pas de LLM :
@@ -238,7 +247,13 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   (module), table cochable avec caractéristique et rôle PLECS (liste par ligne, écrit
   dans `Graph.plecs_role`), aperçu et détail ; graphique en image : graduations
   encadrées, extraits, valeurs lues en texte gris (champ vide = valeur lue, saisie =
-  remplacement ; `Draft.calibrate` dès que les quatre sont connues). `choice()` -> arguments de `Draft.component`. `MainController.open_pdf` / `import_pdf` (`choose` : indices sans
+  remplacement ; `Draft.calibrate` dès que les quatre sont connues). Table remplie par
+  `_fill_table` (cases par graphique `checked`, valeurs de graduations `tick_values`,
+  clés `id(DraftGraph)`) ; « Saisie manuelle... » -> `view/pdf_zones_dialog.py`
+  (`PdfZonesDialog` : pages rendues par `pdfimport.render_page` à 110 dpi, `PageView`
+  = QGraphicsView, cadre au bouton gauche, clic droit = zone manuelle retirée, zones
+  automatiques grisées, manuelles en bleu ; `result_zones`) -> `apply_zones` (zones
+  retirées : `Draft.remove`, nouvelles : `Draft.add_zone`). `choice()` -> arguments de `Draft.component`. `MainController.open_pdf` / `import_pdf` (`choose` : indices sans
   dialogue ; sans écran : graphiques de la partie `part`, la première par défaut) :
   nouveau composant sans fichier, marqué modifié, pile vidée (comme une ouverture).
   Commande grisée sans les paquets.

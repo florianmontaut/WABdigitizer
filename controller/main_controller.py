@@ -732,9 +732,12 @@ class MainController(QtCore.QObject):
         if ask and not self._ask_discard():
             return False
         path = pathlib.Path(path)
+        dialog = choose is None and QtWidgets.QApplication.platformName() != "offscreen"
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         try:
-            draft = pdfimport.prepare(path)
+            # avec le dialogue, un PDF sans graphique reconnu s'ouvre quand même : saisie
+            # manuelle des graphiques
+            draft = pdfimport.prepare(path, empty_ok=dialog)
         except pdfimport.PdfImportError as error:
             text = str(error)
             if "aucun graphique" in text:
@@ -745,7 +748,7 @@ class MainController(QtCore.QObject):
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         self._remember_dir(path)
-        if choose is None and QtWidgets.QApplication.platformName() != "offscreen":
+        if dialog:
             dialog = PdfImportDialog(draft, self.view)
             if not dialog.exec():
                 return False

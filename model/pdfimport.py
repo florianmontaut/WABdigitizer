@@ -1027,8 +1027,13 @@ def analyse_page(page, page_no) -> list:
     images, légendées ou non ; `_build` écarte celles sans cadre quadrillé).
     """
     chars, strokes, images = flatten(page)
-    vector = find_frames(strokes, page.width * page.height)
-    frames = vector + _image_frames(images, vector, page.width * page.height)
+    return _analyse_items(chars, strokes, images, page.width * page.height, page_no)
+
+
+def _analyse_items(chars, strokes, images, page_area, page_no) -> list:
+    """analyse_page sur des caractères, tracés et images donnés (page entière, ou zone)."""
+    vector = find_frames(strokes, page_area)
+    frames = vector + _image_frames(images, vector, page_area)
     if not frames:
         return []
     page_lines = [t for t in lines(chars) if t[0]]
@@ -1140,6 +1145,7 @@ class DraftGraph:
     conditions: list = field(default_factory=list)  # conditions communes, lisibles
     warnings: list = field(default_factory=list)
     plot: plotimage.PlotArea | None = None  # graphique en image : cadre, graduations repérées
+    manual: bool = False                  # zone désignée par l'utilisateur (add_zone)
 
 
 @dataclass
@@ -1173,6 +1179,50 @@ class Draft:
         component.graphs = [dg.graph for dg in chosen]
         component.notes, warnings = _notes(self.path.name, identity, chosen)
         return component, warnings
+
+    def add_zone(self, page: int, box, part: str | None = None, dpi: int = 200) -> list:
+        """
+        Zone désignée à la main (page, cadre en points du PDF, y vers le haut) : traitée
+        comme un graphique en image (graduations, calibration, courbes relevées) ; si rien
+        n'y est reconnu, graphique de l'image seule, à calibrer et relever dans
+        l'application. Ajoutés à la fin de graphs, marqués manual. Rend [DraftGraph].
+        """
+        x0, y0, x1, y1 = (float(v) for v in box)
+        box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        image, origin = render_page(self.path, page, dpi)
+        crop = crop_image(image, origin, box, dpi)
+        if crop.shape[0] < 8 or crop.shape[1] < 8:
+            raise PdfImportError("zone trop petite")
+        source = f"{self.path.name} p.{page}"
+        graphs = _vector_zone(self.path, page, box, dpi)     # graphique vectoriel manqué
+        g = FoundGraph(page, box, None, None, caption=zone_caption(self.path, page, box),
+                       raster=True)
+        g.warnings.append("zone désignée à la main")
+        if not graphs:
+            graphs = _raster_job(g, crop, source)
+        if not graphs:
+            count = sum(dg.found.page == page for dg in self.graphs if dg.manual) + 1
+            title = datasheet.plain(g.caption[0]) if g.caption else f"Page {page}, zone {count}"
+            graph = Graph(name=title, image=crop, source=source)
+            graph.datasets = [Dataset(name="Courbe 1")]
+            graphs = [DraftGraph(graph, g, warnings=g.warnings + [
+                "pas de graphique reconnu dans la zone : calibration et relevé à faire dans "
+                "l'application"])]
+        for dg in graphs:
+            dg.manual = True
+            dg.part = part or (self.parts[0] if self.parts else "Composant")
+            temperatures = [d.temperature for d in dg.graph.datasets]
+            dg.graph.plecs_role = "" if not dg.graph.calibrated else datasheet.plecs_role(
+                dg.kind, temperatures, dg.energy,
+                diode_part=dg.part == "Diode" and len(self.parts) > 1)
+        if not self.parts:
+            self.parts = [graphs[0].part]
+        self.graphs += graphs
+        return graphs
+
+    def remove(self, dg) -> None:
+        """Retire un graphique (zone manuelle supprimée par l'utilisateur)."""
+        self.graphs = [g for g in self.graphs if g is not dg]
 
     def calibrate(self, index, x1, x2, y1, y2, log_x=False, log_y=False):
         """
@@ -1275,13 +1325,11 @@ def _build(path, found, dpi=200) -> list:
             image, left, top = rendered[g.page]
             bx0, by0, bx1, by1 = g.crop
             c0 = max(int(np.floor((bx0 - left) * scale)), 0)
-            c1 = min(int(np.ceil((bx1 - left) * scale)), image.shape[1])
             r0 = max(int(np.floor((top - by1) * scale)), 0)
-            r1 = min(int(np.ceil((top - by0) * scale)), image.shape[0])
+            crop = crop_image(image, (left, top), g.crop, dpi)
 
             if g.raster:
-                jobs.append((len(slots), g, np.ascontiguousarray(image[r0:r1, c0:c1]),
-                             f"{path.name} p.{g.page}"))
+                jobs.append((len(slots), g, crop, f"{path.name} p.{g.page}"))
                 slots.append([])
                 continue
 
@@ -1298,7 +1346,7 @@ def _build(path, found, dpi=200) -> list:
                 x1=_nominal(g.x, xa, xva), x2=_nominal(g.x, xb, xvb),
                 y1=_nominal(g.y, ya, yva), y2=_nominal(g.y, yb, yvb),
                 log_x=g.x.log, log_y=g.y.log)
-            slots.append(_interpret(g, np.ascontiguousarray(image[r0:r1, c0:c1]), calibration,
+            slots.append(_interpret(g, crop, calibration,
                                     to_pixels, f"{path.name} p.{g.page}"))
     finally:
         doc.close()
@@ -1595,6 +1643,128 @@ def _assign_parts(graphs, category) -> list:
     return parts
 
 
+# ================================================================ pages, zones manuelles
+def page_count(path) -> int:
+    import pypdfium2 as pdfium
+    try:
+        doc = pdfium.PdfDocument(str(path))
+    except Exception as error:            # pypdfium2 : PdfiumError
+        raise PdfImportError(f"{pathlib.Path(path).name} : PDF illisible ({error})") from error
+    try:
+        return len(doc)
+    finally:
+        doc.close()
+
+
+def render_page(path, page: int, dpi: float = 200) -> tuple:
+    """
+    Page (numérotée à partir de 1) rendue par pypdfium2 : (image RGB, (gauche, haut) de
+    la page en points du PDF). Pixel (c, r) = point (gauche + c / k, haut - r / k),
+    k = dpi / 72.
+    """
+    import pypdfium2 as pdfium
+    try:
+        doc = pdfium.PdfDocument(str(path))
+    except Exception as error:
+        raise PdfImportError(f"{pathlib.Path(path).name} : PDF illisible ({error})") from error
+    try:
+        if not 1 <= page <= len(doc):
+            raise PdfImportError(f"page {page} absente (le PDF en a {len(doc)})")
+        pdf_page = doc[page - 1]
+        left, _bottom, _right, top = pdf_page.get_cropbox()
+        image = np.asarray(pdf_page.render(scale=dpi / 72.0).to_pil().convert("RGB"))
+        return image, (left, top)
+    finally:
+        doc.close()
+
+
+def crop_image(image, origin, box, dpi: float = 200) -> np.ndarray:
+    """Partie de la page rendue (render_page) dans le cadre box (points du PDF)."""
+    left, top = origin
+    scale = dpi / 72.0
+    bx0, by0, bx1, by1 = box
+    c0 = max(int(np.floor((bx0 - left) * scale)), 0)
+    c1 = min(int(np.ceil((bx1 - left) * scale)), image.shape[1])
+    r0 = max(int(np.floor((top - by1) * scale)), 0)
+    r1 = min(int(np.ceil((top - by0) * scale)), image.shape[0])
+    return np.ascontiguousarray(image[r0:max(r1, r0), c0:max(c1, c0)])
+
+
+def _vector_zone(path, page: int, box, dpi) -> list:
+    """
+    Graphiques vectoriels dans une zone désignée à la main : analyse de la page réduite
+    aux caractères et tracés de la zone (le reste de la page ne gêne plus), [] sinon.
+    """
+    from pdfminer.high_level import extract_pages
+    try:
+        layout = next(iter(extract_pages(str(path), page_numbers=[page - 1])))
+    except (StopIteration, OSError, ValueError, TypeError, KeyError):
+        return []
+    chars, strokes, _ = flatten(layout)
+    x0, y0, x1, y1 = box
+
+    def inside(x, y):
+        return x0 <= x <= x1 and y0 <= y <= y1
+    chars = [c for c in chars if inside(c.cx, c.cy)]
+    strokes = [p for p in strokes if all(inside(*pt) for pt in p.pts)]
+    # page_area None : pas de « cadre de page » à écarter (la zone peut être juste le cadre)
+    found = [g for g in _analyse_items(chars, strokes, [], None, page)
+             if not g.raster]
+    if not found:
+        return []
+    caption = zone_caption(path, page, box)
+    for g in found:
+        if not g.caption:
+            g.caption = list(caption)
+        g.warnings.append("zone désignée à la main")
+    return _build(path, found, dpi)
+
+
+FIGURE = re.compile(r"^\s*(fig(ure)?\.?|diagram(me)?|graph(e|ique)?)\s*\d", re.I)
+
+
+def zone_caption(path, page: int, box) -> list:
+    """
+    Légende d'une zone désignée à la main : la légende numérotée la plus proche
+    (« Figure 3. ... », à 110 points au plus au-dessus ou au-dessous, chevauchant la zone
+    en largeur) et les lignes qui la suivent (conditions) ; sinon les lignes juste
+    au-dessus (75 points) et au-dessous (32 points) ; [] sans texte (PDF scanné).
+    """
+    from pdfminer.high_level import extract_pages
+    try:
+        layout = next(iter(extract_pages(str(path), page_numbers=[page - 1])))
+    except (StopIteration, OSError, ValueError, TypeError, KeyError):
+        return []
+    chars, _, _ = flatten(layout)
+    x0, y0, x1, y1 = box
+    rows = [(t, r) for t, r in lines(chars) if t]
+    overlaps = [(t, r) for t, r in rows
+                if min(c.x0 for c in r) < x1 + 20 and max(c.x1 for c in r) > x0 - 20
+                and not y0 <= r[0].by <= y1]
+
+    def gap(row):
+        by = row[0].by
+        return by - y1 if by > y1 else y0 - by
+
+    numbered = [(t, r) for t, r in overlaps if FIGURE.match(t) and gap(r) < 110]
+    if numbered:
+        text, row = min(numbered, key=lambda tr: gap(tr[1]))
+        caption, last = [text], row
+        following = sorted((tr for tr in overlaps if tr[1][0].by < row[0].by),
+                           key=lambda tr: -tr[1][0].by)
+        for t, r in following:                  # lignes serrées sous la légende
+            if last[0].by - r[0].by > 1.8 * max(c.size for c in last):
+                break
+            caption.append(t)
+            last = r
+        return caption
+    up = sorted(((t, r) for t, r in overlaps if y1 < r[0].by < y1 + 75),
+                key=lambda t: -t[1][0].by)
+    down = sorted(((t, r) for t, r in overlaps if y0 - 32 < r[0].by < y0),
+                  key=lambda t: -t[1][0].by)
+    return [t for t, _ in up] + [t for t, _ in down]
+
+
 def read_identity(path) -> datasheet.Identity:
     """Référence, fabricant, catégorie et description lus en première page."""
     from pdfminer.high_level import extract_pages
@@ -1607,12 +1777,15 @@ def read_identity(path) -> datasheet.Identity:
     return datasheet.identify(rows, pathlib.Path(path).name)
 
 
-def prepare(path, dpi=200, pages=None) -> Draft:
-    """Import préparé, avant le choix de l'utilisateur ; PdfImportError sans graphique."""
+def prepare(path, dpi=200, pages=None, empty_ok=False) -> Draft:
+    """
+    Import préparé, avant le choix de l'utilisateur ; PdfImportError sans graphique, sauf
+    empty_ok (brouillon vide : graphiques à désigner à la main, add_zone).
+    """
     path = pathlib.Path(path)
     found = analyse(path, pages)
     graphs = _build(path, found, dpi) if found else []
-    if not graphs:
+    if not graphs and not empty_ok:
         raise PdfImportError(f"{path.name} : aucun graphique trouvé (PDF scanné ?)")
     identity = read_identity(path)
     return Draft(path, identity, graphs, _assign_parts(graphs, identity.category))
