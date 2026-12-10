@@ -16,6 +16,7 @@ from qtsocle import theme
 from . import properties, zoom
 from .canvas import ImageCanvas, Mode
 from .detached_window import DetachedWindow
+from .group_tree import GroupTree
 from .library_panel import LibraryPanel
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff")
@@ -251,7 +252,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ============================================================ panneaux
     def _build_panels(self):
-        self.tree = QtWidgets.QTreeView()
+        self.tree = GroupTree()             # groupes > graphiques > courbes (glisser)
         self.tree.setHeaderHidden(True)
         self.tree.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tree.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)

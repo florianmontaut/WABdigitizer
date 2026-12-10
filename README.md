@@ -88,6 +88,29 @@ Méthodes d'extraction :
 | Grille de X imposée | points aux X de la grille du graphique, commune à toutes ses courbes ; interpolation dans l'espace log sur un axe log |
 | Squelette | squelette des pixels, simplifié (Douglas-Peucker) |
 
+## Groupes de graphiques
+
+L'arborescence classe les graphiques par **groupe** (dossiers), préparation des futurs
+modèles à plusieurs variables (VCE(IC, VGE, Tj)…) :
+
+| Groupe | Graphiques |
+|---|---|
+| Conduction | sortie VDS(ID) / VCE(IC), chute de tension v(i), diode, transfert ID(VGS), RDS(on) |
+| Commutation | énergies Eon, Eoff, Erec |
+| Grille | capacités, charges |
+| Thermique et limites | impédance thermique Zth, aire de sécurité (SOA) |
+| Autre | le reste (temps de commutation, pour l'instant) |
+
+Chaque graphique a un **type** (sa représentation : sortie, RDS(on), énergies…) : celui
+reconnu par l'import PDF, sinon déduit des grandeurs et unités de ses axes ; le
+**groupe** suit le type (ou le rôle PLECS). Pour le changer : **glisser** le graphique
+sur un autre groupe, ou listes **Type** / **Groupe** des propriétés du graphique (un
+choix fait à la main est gardé ; sinon type et groupe suivent les axes). **Variables**
+(propriétés, et infobulle dans l'arborescence) résume ce que couvre le graphique :
+« ID(VDS) · VGS : 6, 8, 10 V · Tj = 25 °C » (paramètres lus dans les conditions et les
+noms des courbes). Groupe et type sont enregistrés dans le projet et dans la fiche JSON
+(`"group"`, `"kind"`).
+
 ## Importer une datasheet PDF
 
 Fichier › **Importer une datasheet PDF...** (`Ctrl+Shift+O`, ou glisser-déposer un

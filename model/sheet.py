@@ -102,6 +102,7 @@ def component_from_sheet(sheet: dict, source: str = "") -> tuple:
                                y_axis=document.Axis(y_info.get("quantity", ""),
                                                     y_info.get("unit", "")))
         graph.calibration = calibration
+        graph.kind, graph.group = data.get("kind", ""), data.get("group", "")
         for c, (curve, x, y) in enumerate(curves):
             dataset = document.Dataset(name=curve.get("name", "") or f"Courbe {c + 1}",
                                        color=document.PALETTE[c % len(document.PALETTE)],

@@ -97,6 +97,11 @@ def test_composant_brouillon(pdf):
     assert out.name.startswith("Figure 1.") and out.source == "essai.pdf p.2"
     assert eon.name.endswith("Eon") and eoff.name.endswith("Eoff") and eon.image is eoff.image
     assert [g.plecs_role for g in component.graphs] == ["conduction", "turn_on", "turn_off"]
+    # type reconnu gardé dans le graphique ; groupes d'après lui
+    from model import groups
+    assert [g.kind for g in component.graphs] == ["output", "energy", "energy"]
+    assert [groups.group_of(g) for g in component.graphs] == [
+        "conduction", "switching", "switching"]
     assert (out.x_axis.quantity, out.x_axis.unit) == ("VCE", "V")
     assert (eon.y_axis.quantity, eon.y_axis.unit) == ("Eon", "mJ")
     assert out.calibration.orthogonal and eon.calibration.log_y

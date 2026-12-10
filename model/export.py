@@ -14,6 +14,7 @@ import pathlib
 import numpy as np
 from formules import lut
 
+from . import groups
 from .extraction import interpolate
 
 COMPONENT_FORMAT = "ParamDigitizer component v1"
@@ -90,6 +91,7 @@ def component_dict(component) -> dict:
                 entry["model"] = dataset.fit.to_dict()
             curves.append(entry)
         graphs.append({"name": graph.name,
+                       "group": groups.group_of(graph), "kind": groups.kind_of(graph),
                        "x": {"quantity": graph.x_axis.quantity, "unit": graph.x_axis.unit,
                              "log": graph.calibration.log_x},
                        "y": {"quantity": graph.y_axis.quantity, "unit": graph.y_axis.unit,

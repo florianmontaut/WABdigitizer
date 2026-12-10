@@ -1210,6 +1210,8 @@ class Draft:
                 "l'application"])]
         for dg in graphs:
             dg.manual = True
+            if dg.kind != "other" or dg.found.x is not None:
+                dg.graph.kind = dg.kind
             dg.part = part or (self.parts[0] if self.parts else "Composant")
             temperatures = [d.temperature for d in dg.graph.datasets]
             dg.graph.plecs_role = "" if not dg.graph.calibrated else datasheet.plecs_role(
@@ -1637,6 +1639,7 @@ def _assign_parts(graphs, category) -> list:
     parts = ["IGBT", "Diode"] if module else [category or "Composant"]
     for dg in graphs:
         dg.part = "Diode" if module and dg.diode else parts[0]
+        dg.graph.kind = dg.kind                   # type reconnu ; groupe d'après lui
         temperatures = [d.temperature for d in dg.graph.datasets]
         dg.graph.plecs_role = "" if not dg.graph.calibrated else datasheet.plecs_role(
             dg.kind, temperatures, dg.energy, diode_part=module and dg.diode)
