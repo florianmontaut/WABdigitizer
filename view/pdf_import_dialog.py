@@ -10,11 +10,14 @@ importé. Graphique en image : graduations repérées encadrées sur l'aperçu, 
 dans l'image proposées (texte gris des champs) : un champ vide garde la valeur lue, une
 saisie la remplace (-> Draft.calibrate) ; sans valeur lue ni saisie, le graphique est
 importé sans calibration.
+Saisie manuelle (view/pdf_zones_dialog.py) : graphiques désignés par un cadre sur les
+pages, ajoutés à la table (Draft.add_zone) ; zones manuelles retirées (Draft.remove).
+Un PDF sans graphique reconnu ouvre ce dialogue vide, pour la saisie manuelle.
 """
 import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from model import datasheet, plecs
+from model import datasheet, pdfimport, plecs
 from model.calibration import CalibrationError
 from .dialogs import format_value, parse_value
 from .properties import CATEGORIES
@@ -55,13 +58,13 @@ class PdfImportDialog(QtWidgets.QDialog):
         self.setWindowTitle("Importer une datasheet PDF")
         self.resize(1250, 700)
         self.draft = draft
-        graphs = draft.graphs
         identity = draft.identity
+        self.checked = {}                 # id(DraftGraph) -> coché
+        self.tick_values = {}             # id(DraftGraph) -> (textes saisis, log_x, log_y)
 
-        summary = QtWidgets.QLabel(
-            f"<b>{draft.path.name}</b> : {len(graphs)} graphique(s) trouvé(s). Les graphiques "
-            "cochés forment un nouveau composant, à vérifier puis enregistrer ou publier.")
+        summary = QtWidgets.QLabel()
         summary.setWordWrap(True)
+        self.summary = summary
 
         # identité
         self.part_number = QtWidgets.QLineEdit(identity.part_number)
@@ -85,7 +88,7 @@ class PdfImportDialog(QtWidgets.QDialog):
         identity_box.setLayout(form)
 
         # graphiques
-        table = QtWidgets.QTableWidget(len(graphs), len(HEADERS))
+        table = QtWidgets.QTableWidget(0, len(HEADERS))
         table.setHorizontalHeaderLabels(HEADERS)
         table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
@@ -94,39 +97,11 @@ class PdfImportDialog(QtWidgets.QDialog):
         table.verticalHeader().setDefaultSectionSize(24)
         table.setWordWrap(False)
         self.roles = []
-        for row, dg in enumerate(graphs):
-            graph, found = dg.graph, dg.found
-            check = QtWidgets.QTableWidgetItem()
-            check.setFlags(QtCore.Qt.ItemFlag.ItemIsUserCheckable | QtCore.Qt.ItemFlag.ItemIsEnabled
-                           | QtCore.Qt.ItemFlag.ItemIsSelectable)
-            table.setItem(row, 0, check)
-            raster = dg.plot is not None
-            log_x, log_y = (dg.plot.log_x, dg.plot.log_y) if raster else (found.x.log, found.y.log)
-            values = {1: str(found.page), 2: graph.name,
-                      3: datasheet.KINDS.get(dg.kind, dg.kind) + (" (diode)" if dg.part == "Diode"
-                                                                  and len(draft.parts) > 1 else ""),
-                      5: axis_text(graph.x_axis, log_x), 6: axis_text(graph.y_axis, log_y),
-                      7: (image_text(graph) if raster else str(len(graph.datasets))),
-                      8: str(len(dg.warnings)) if dg.warnings else ""}
-            for col, value in values.items():
-                cell = QtWidgets.QTableWidgetItem(value)
-                if col in (1, 7, 8):
-                    cell.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-                if dg.warnings:
-                    cell.setToolTip("\n".join(dg.warnings))
-                table.setItem(row, col, cell)
-            role = QtWidgets.QComboBox()
-            for key, text in plecs.ROLES.items():
-                role.addItem(text.split(" : ")[0] if key else "—", key)
-            role.setCurrentIndex(max(role.findData(graph.plecs_role), 0))
-            role.setToolTip("Rôle du graphique dans l'export PLECS")
-            role.currentIndexChanged.connect(self._role_changed)
-            table.setCellWidget(row, ROLE_COLUMN, role)
-            self.roles.append(role)
         header = table.horizontalHeader()
         header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Stretch)
         table.currentCellChanged.connect(self._show)
+        table.itemChanged.connect(self._check_changed)
         self.table = table
 
         self.preview = QtWidgets.QLabel()
@@ -159,6 +134,12 @@ class PdfImportDialog(QtWidgets.QDialog):
         ok.setText("Importer")
         ok.setAutoDefault(False)          # Entrée dans une valeur de graduation : pas d'import
         ok.setDefault(False)
+        manual = buttons.addButton("Saisie manuelle...",
+                                   QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
+        manual.setToolTip("Désigner des graphiques sur les pages du PDF, en traçant un cadre "
+                          "(compléter l'extraction automatique)")
+        manual.setAutoDefault(False)
+        manual.clicked.connect(self.manual_entry)
         every = buttons.addButton("Tout cocher", QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
         none = buttons.addButton("Tout décocher", QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
         every.clicked.connect(self.check_all)
@@ -173,17 +154,153 @@ class PdfImportDialog(QtWidgets.QDialog):
 
         self.part.currentIndexChanged.connect(self._part_changed)
         self._part_changed()
-        if graphs:
+        if draft.graphs:
             table.selectRow(0)
             self._show(0, 0, -1, -1)
+
+    # ------------------------------------------------------------ table
+    def _fill_table(self):
+        """Lignes de la table d'après draft.graphs (cases gardées par graphique)."""
+        draft, table = self.draft, self.table
+        graphs = draft.graphs
+        manual = sum(dg.manual for dg in graphs)
+        found = len(graphs) - manual
+        text = (f"<b>{draft.path.name}</b> : {found} graphique(s) trouvé(s)"
+                + (f", {manual} désigné(s) à la main" if manual else "")
+                + ". Les graphiques cochés forment un nouveau composant, à vérifier puis "
+                "enregistrer ou publier.")
+        if not graphs:
+            text = (f"<b>{draft.path.name}</b> : aucun graphique reconnu automatiquement "
+                    "(PDF scanné ?). <b>Saisie manuelle...</b> : désigner les graphiques sur "
+                    "les pages.")
+        self.summary.setText(text)
+        table.blockSignals(True)
+        table.setRowCount(0)
+        table.setRowCount(len(graphs))
+        self.roles = []
+        for row, dg in enumerate(graphs):
+            graph, found_graph = dg.graph, dg.found
+            check = QtWidgets.QTableWidgetItem()
+            check.setFlags(QtCore.Qt.ItemFlag.ItemIsUserCheckable | QtCore.Qt.ItemFlag.ItemIsEnabled
+                           | QtCore.Qt.ItemFlag.ItemIsSelectable)
+            check.setCheckState(QtCore.Qt.CheckState.Checked if self.checked.get(id(dg))
+                                else QtCore.Qt.CheckState.Unchecked)
+            table.setItem(row, 0, check)
+            raster = dg.plot is not None
+            if raster:
+                log_x, log_y = dg.plot.log_x, dg.plot.log_y
+            elif found_graph.x is not None:
+                log_x, log_y = found_graph.x.log, found_graph.y.log
+            else:                                         # zone manuelle non reconnue
+                log_x = log_y = False
+            count = (image_text(graph) if raster or found_graph.x is None
+                     else str(len(graph.datasets)))
+            values = {1: str(found_graph.page),
+                      2: graph.name + (" (manuel)" if dg.manual else ""),
+                      3: datasheet.KINDS.get(dg.kind, dg.kind) + (" (diode)" if dg.part == "Diode"
+                                                                  and len(draft.parts) > 1 else ""),
+                      5: axis_text(graph.x_axis, log_x), 6: axis_text(graph.y_axis, log_y),
+                      7: count, 8: str(len(dg.warnings)) if dg.warnings else ""}
+            for col, value in values.items():
+                cell = QtWidgets.QTableWidgetItem(value)
+                if col in (1, 7, 8):
+                    cell.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                if dg.warnings:
+                    cell.setToolTip("\n".join(dg.warnings))
+                table.setItem(row, col, cell)
+            role = QtWidgets.QComboBox()
+            for key, label in plecs.ROLES.items():
+                role.addItem(label.split(" : ")[0] if key else "—", key)
+            role.setCurrentIndex(max(role.findData(graph.plecs_role), 0))
+            role.setToolTip("Rôle du graphique dans l'export PLECS")
+            role.currentIndexChanged.connect(self._role_changed)
+            table.setCellWidget(row, ROLE_COLUMN, role)
+            self.roles.append(role)
+        table.blockSignals(False)
+        self._ticks_row = -1
+
+    def _check_changed(self, item):
+        if item.column() == 0 and item.row() < len(self.draft.graphs):
+            self.checked[id(self.draft.graphs[item.row()])] = (
+                item.checkState() == QtCore.Qt.CheckState.Checked)
+
+    # ------------------------------------------------------------ saisie manuelle
+    def manual_entry(self):
+        """Fenêtre de saisie : zones ajoutées (converties) ou retirées, table mise à jour."""
+        from .pdf_zones_dialog import PdfZonesDialog
+        dialog = PdfZonesDialog(self.draft.path, *self._zones(), parent=self,
+                                start_page=self._current_page())
+        if dialog.exec():
+            self.apply_zones(dialog.result_zones())
+
+    def _current_page(self) -> int:
+        row = self.table.currentRow()
+        return self.draft.graphs[row].found.page if 0 <= row < len(self.draft.graphs) else 1
+
+    def _zones(self) -> tuple:
+        """(zones automatiques [(page, cadre, titre)], zones manuelles [(page, cadre, found)])."""
+        auto, manual, seen = [], [], set()
+        for dg in self.draft.graphs:
+            if id(dg.found) in seen:                      # Eon / Eoff : un seul cadre
+                continue
+            seen.add(id(dg.found))
+            if dg.manual:
+                manual.append((dg.found.page, dg.found.frame, dg.found))
+            else:
+                auto.append((dg.found.page, dg.found.crop, dg.graph.name))
+        return auto, manual
+
+    def apply_zones(self, zones) -> list:
+        """
+        Zones rendues par la saisie : [(page, cadre, found d'un graphique déjà importé ou
+        None)]. Graphiques des zones retirées enlevés, nouvelles zones converties et
+        cochées. Rend les messages d'erreur (zones refusées).
+        """
+        kept = {id(found) for _, _, found in zones if found is not None}
+        for dg in [dg for dg in self.draft.graphs if dg.manual and id(dg.found) not in kept]:
+            self.draft.remove(dg)
+        part = self.part.currentText() or None
+        errors, added = [], []
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            for page, box, found in zones:
+                if found is not None:
+                    continue
+                try:
+                    added += self.draft.add_zone(page, box, part)
+                except pdfimport.PdfImportError as error:
+                    errors.append(f"page {page} : {error}")
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        for dg in added:
+            self.checked[id(dg)] = True
+        if self.part.count() == 0 and self.draft.parts:
+            self.part.blockSignals(True)
+            self.part.addItems(self.draft.parts)
+            self.part.blockSignals(False)
+        self._fill_table()
+        if added:
+            row = next(i for i, dg in enumerate(self.draft.graphs) if dg is added[0])
+            self.table.selectRow(row)
+            self._show(row)
+        elif self.draft.graphs:
+            self.table.selectRow(0)
+            self._show(0)
+        else:
+            self.preview.clear()
+            self.details.clear()
+            self.ticks_box.hide()
+        if errors and QtWidgets.QApplication.platformName() != "offscreen":
+            QtWidgets.QMessageBox.warning(self, "Saisie manuelle", "\n".join(errors))
+        return errors
 
     # ------------------------------------------------------------ partie et identité
     def _part_changed(self, *_):
         """Partie choisie : ses graphiques cochés, référence et catégorie de la partie."""
-        part = self.part.currentText() or self.draft.parts[0]
-        for row, dg in enumerate(self.draft.graphs):
-            self.table.item(row, 0).setCheckState(
-                QtCore.Qt.CheckState.Checked if dg.part == part else QtCore.Qt.CheckState.Unchecked)
+        part = self.part.currentText() or (self.draft.parts[0] if self.draft.parts else "")
+        for dg in self.draft.graphs:
+            self.checked[id(dg)] = dg.part == part
+        self._fill_table()
         diode = part == "Diode" and len(self.draft.parts) > 1
         reference = self.draft.identity.part_number
         self.part_number.setText(reference + (" (diode)" if diode and reference else ""))
@@ -225,7 +342,6 @@ class PdfImportDialog(QtWidgets.QDialog):
         self.ticks_box = box
         self._ticks_row = -1
         self._ticks_loading = False
-        self.tick_values = {}             # ligne -> (textes saisis, log_x, log_y)
 
     def _load_ticks(self, row):
         """Graduations du graphique choisi : extraits de l'image, valeurs déjà saisies."""
@@ -235,7 +351,7 @@ class PdfImportDialog(QtWidgets.QDialog):
         if dg.plot is None:
             return
         self._ticks_loading = True
-        texts, log_x, log_y = self.tick_values.get(row, ({}, dg.plot.log_x, dg.plot.log_y))
+        texts, log_x, log_y = self.tick_values.get(id(dg), ({}, dg.plot.log_x, dg.plot.log_y))
         for key, _, axis, end in TICKS:
             x0, y0, x1, y1 = (dg.plot.x_labels if axis == "x" else dg.plot.y_labels)[end]
             image = dg.graph.image
@@ -264,7 +380,7 @@ class PdfImportDialog(QtWidgets.QDialog):
             return
         dg = self.draft.graphs[row]
         texts = {key: edit.text().strip() for key, edit in self.tick_edits.items()}
-        self.tick_values[row] = (texts, self.log_x.isChecked(), self.log_y.isChecked())
+        self.tick_values[id(dg)] = (texts, self.log_x.isChecked(), self.log_y.isChecked())
         dg.graph.set_calibration(None)
         read = dg.plot.read_values()
         try:
@@ -299,7 +415,7 @@ class PdfImportDialog(QtWidgets.QDialog):
     def _update_row(self, row):
         dg = self.draft.graphs[row]
         if dg.plot is not None:
-            texts, log_x, log_y = self.tick_values.get(row, ({}, dg.plot.log_x, dg.plot.log_y))
+            texts, log_x, log_y = self.tick_values.get(id(dg), ({}, dg.plot.log_x, dg.plot.log_y))
             self.table.item(row, 5).setText(axis_text(dg.graph.x_axis, log_x))
             self.table.item(row, 6).setText(axis_text(dg.graph.y_axis, log_y))
             self.table.item(row, 7).setText(image_text(dg.graph))

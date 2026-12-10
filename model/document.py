@@ -193,6 +193,8 @@ class Graph:
     extraction: ExtractionSettings = field(default_factory=ExtractionSettings)  # grille commune
     plecs_role: str = ""                         # voir model.plecs.ROLES
     source: str = ""                             # fichier d'origine (information)
+    kind: str = ""                               # type (datasheet.KINDS) ; vide : d'après les axes
+    group: str = ""                              # groupe (groups.GROUPS) ; vide : d'après le type
 
     @property
     def calibrated(self) -> bool:
@@ -227,6 +229,7 @@ class Graph:
                 "x_axis": vars(self.x_axis), "y_axis": vars(self.y_axis),
                 "calibration": self.calibration.to_dict() if self.calibration else None,
                 "extraction": self.extraction.to_dict(), "plecs_role": self.plecs_role,
+                "kind": self.kind, "group": self.group,
                 "datasets": [d.to_dict(self.calibration) for d in self.datasets],
                 "image": encode_array(self.image)}
 
@@ -239,7 +242,8 @@ class Graph:
                    x_axis=Axis(**data.get("x_axis", {})), y_axis=Axis(**data.get("y_axis", {})),
                    datasets=[Dataset.from_dict(d) for d in data.get("datasets", [])],
                    extraction=ExtractionSettings.from_dict(data.get("extraction")),
-                   plecs_role=data.get("plecs_role", ""))
+                   plecs_role=data.get("plecs_role", ""),
+                   kind=data.get("kind", ""), group=data.get("group", ""))
 
 
 # ================================================================ composant

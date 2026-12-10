@@ -88,6 +88,29 @@ Méthodes d'extraction :
 | Grille de X imposée | points aux X de la grille du graphique, commune à toutes ses courbes ; interpolation dans l'espace log sur un axe log |
 | Squelette | squelette des pixels, simplifié (Douglas-Peucker) |
 
+## Groupes de graphiques
+
+L'arborescence classe les graphiques par **groupe** (dossiers), préparation des futurs
+modèles à plusieurs variables (VCE(IC, VGE, Tj)…) :
+
+| Groupe | Graphiques |
+|---|---|
+| Conduction | sortie VDS(ID) / VCE(IC), chute de tension v(i), diode, transfert ID(VGS), RDS(on) |
+| Commutation | énergies Eon, Eoff, Erec |
+| Grille | capacités, charges |
+| Thermique et limites | impédance thermique Zth, aire de sécurité (SOA) |
+| Autre | le reste (temps de commutation, pour l'instant) |
+
+Chaque graphique a un **type** (sa représentation : sortie, RDS(on), énergies…) : celui
+reconnu par l'import PDF, sinon déduit des grandeurs et unités de ses axes ; le
+**groupe** suit le type (ou le rôle PLECS). Pour le changer : **glisser** le graphique
+sur un autre groupe, ou listes **Type** / **Groupe** des propriétés du graphique (un
+choix fait à la main est gardé ; sinon type et groupe suivent les axes). **Variables**
+(propriétés, et infobulle dans l'arborescence) résume ce que couvre le graphique :
+« ID(VDS) · VGS : 6, 8, 10 V · Tj = 25 °C » (paramètres lus dans les conditions et les
+noms des courbes). Groupe et type sont enregistrés dans le projet et dans la fiche JSON
+(`"group"`, `"kind"`).
+
 ## Importer une datasheet PDF
 
 Fichier › **Importer une datasheet PDF...** (`Ctrl+Shift+O`, ou glisser-déposer un
@@ -157,13 +180,28 @@ vocabulaire). Le sens suit : « VGS = 19 V » (paramètre de la légende de la f
 À vérifier : courbes qui se touchent longtemps ou presque superposées (fusionner,
 séparer, reprendre au pinceau).
 
-Limites : PDF scanné (rien n'est lu) ; courbes de même style
+**Saisie manuelle** (bouton **Saisie manuelle...** de la fenêtre d'import) : pour
+compléter l'extraction automatique. Les pages du PDF s'affichent (page précédente /
+suivante : boutons ou touches `Page préc.` / `Page suiv.` du clavier ; `Ctrl` + molette : zoom) ; on trace un **cadre**
+autour d'un graphique (graduations comprises), comme avec l'outil Capture de Windows.
+Les zones déjà extraites sont **grisées**, les zones désignées **teintées en bleu** ;
+**clic droit** sur une zone bleue : retirée (aussi une zone déjà importée). À la
+validation, chaque zone est lue : d'abord comme un graphique **vectoriel** (analyse
+limitée à la zone), sinon comme un graphique **en image** (graduations, courbes) ; si
+rien n'est reconnu, le graphique arrive avec l'image seule, à **calibrer et relever dans
+l'application**. Nom d'après la légende numérotée la plus proche (« Figure 3. … » et
+ses conditions), sinon « Page 5, zone 1 ». Les zones ajoutées sont cochées et marquées
+« (manuel) » dans la table. Un PDF sans graphique reconnu (scanné) ouvre la fenêtre
+d'import vide, pour la saisie manuelle. Aucune dépendance de plus : les pages sont
+rendues par pypdfium2, déjà utilisé.
+
+Limites : PDF scanné (rien n'est lu automatiquement) ; courbes de même style
 sans étiquette (à nommer) ; étiquettes absentes à la source (ST : seulement les courbes
 extrêmes) ; datasheets anciennes tout en noir à pointillés dessinés tiret par tiret
 (FF300R12KT4) : calibration juste, courbes et étiquettes à reprendre.
 
-PDF scanné : rien n'est trouvé, capturer les graphiques (`Ctrl+V`) ou les ajouter comme
-images. Paquets facultatifs : `pdfminer.six`, `pypdfium2` (et `matplotlib` pour les
+PDF scanné : rien n'est trouvé automatiquement ; saisie manuelle, ou capturer les
+graphiques (`Ctrl+V`) ou les ajouter comme images. Paquets facultatifs : `pdfminer.six`, `pypdfium2` (et `matplotlib` pour les
 tests) ; sans eux, la commande est grisée. Depuis Python :
 `component, warnings = model.pdfimport.import_pdf("datasheet.pdf")`.
 

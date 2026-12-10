@@ -175,7 +175,7 @@ def test_courbes_arborescence_et_proprietes(ctrl):
     assert graph.datasets[1].condition == "Tj = 125 °C"
     ctrl.view.params["graph"]["Unité Y"] = "V"
     assert graph.y_axis.unit == "V"
-    root = ctrl.tree_model.item(0)
+    root = ctrl.tree_item(0)
     assert root.rowCount() == 2 and "Tj = 125 °C" in root.child(1).text()
     ctrl.delete_selection()
     assert len(graph.datasets) == 1
@@ -193,7 +193,7 @@ def test_selection_dans_l_arborescence_sans_saut(ctrl):
     bar = tree.verticalScrollBar()
     assert bar.maximum() > 0
     bar.setValue(bar.maximum() // 2)
-    root = ctrl.tree_model.item(0)
+    root = ctrl.tree_item(0)
     before = [root.child(d) for d in range(root.rowCount())]
     target = tree.indexAt(QtCore.QPoint(20, 75))         # courbe visible au milieu
     from controller.main_controller import ROLE
@@ -205,12 +205,12 @@ def test_selection_dans_l_arborescence_sans_saut(ctrl):
     QtWidgets.QApplication.processEvents()
     assert (ctrl.graph_index, ctrl.dataset_index) == (g, d)
     assert bar.value() == value                          # pas de saut
-    assert ctrl.tree_model.item(0) is root and [root.child(i) for i in range(
+    assert ctrl.tree_item(0) is root and [root.child(i) for i in range(
         root.rowCount())] == before                      # éléments mis à jour sur place
     ctrl.view.params["dataset"]["Nom"] = "renommée"      # texte changé sur place
     assert "renommée" in root.child(d).text() and bar.value() == value
     ctrl.add_dataset()                                   # structure changée : reconstruite
-    assert ctrl.tree_model.item(0).rowCount() == len(graph.datasets)
+    assert ctrl.tree_item(0).rowCount() == len(graph.datasets)
     tree.hide()
 
 
@@ -770,7 +770,7 @@ def test_fiche_sans_projet_en_lecture_seule(ctrl, tmp_path):
     assert not ctrl.save_project() and not ctrl.publish()
     assert len(graph.datasets) == 1 and len(graph.datasets[0]) == 2
     assert ctrl.undo_stack.count() == 0 and not ctrl.dirty
-    ctrl.view.tree.model().item(0).child(0).setCheckState(QtCore.Qt.CheckState.Unchecked)
+    ctrl.tree_item(0).child(0).setCheckState(QtCore.Qt.CheckState.Unchecked)
     assert not graph.datasets[0].visible and not ctrl.dirty
 
     # exports et comparaison : la fiche n'est comptée qu'une fois
@@ -866,6 +866,67 @@ def test_dialogue_d_import_pdf(tmp_path):
     app.processEvents()
 
 
+def test_saisie_manuelle_des_graphiques(tmp_path):
+    pytest.importorskip("pdfminer")
+    pytest.importorskip("pypdfium2")
+    pytest.importorskip("matplotlib")
+    from PyQt6 import QtTest
+    from model import pdfimport
+    from test_pdfimport import datasheet
+    from view.pdf_import_dialog import PdfImportDialog
+    from view.pdf_zones_dialog import PdfZonesDialog
+    pdf = datasheet(tmp_path / "essai.pdf")
+    draft = pdfimport.prepare(pdf, dpi=100)
+    app = QtWidgets.QApplication.instance()
+    dialog = PdfImportDialog(draft)
+    auto, manual = dialog._zones()
+    assert len(auto) == 2 and manual == []                 # Eon / Eoff : un seul cadre
+    zones = PdfZonesDialog(pdf, auto, manual, start_page=2)
+    zones.resize(900, 1100)
+    zones.show()
+    app.processEvents()
+    zones.view.fit_width()
+    assert zones.page == 2 and len(zones.view.zone_items) == 2   # zones grisées de la page
+    # cadre tracé à la souris autour du premier graphique (graduations comprises)
+    out = draft.graphs[0].found.frame
+    box = (out[0] - 40, out[1] - 45, out[2] + 30, out[3] + 10)     # dans la page (324 pt)
+    rect = zones.to_rect(box)
+    view = zones.view
+    a = view.mapFromScene(rect.topLeft())
+    b = view.mapFromScene(rect.bottomRight())
+    Button = QtCore.Qt.MouseButton
+    QtTest.QTest.mousePress(view.viewport(), Button.LeftButton, pos=a)
+    QtTest.QTest.mouseMove(view.viewport(), b)
+    QtTest.QTest.mouseRelease(view.viewport(), Button.LeftButton, pos=b)
+    assert len(zones.zones) == 1 and zones.zones[0][0] == 2
+    assert np.allclose(zones.zones[0][1], box, atol=1.5)
+    # second cadre sur la page 1, retiré au clic droit
+    zones.show_page(1)
+    zones.add_zone(1, (100, 300, 400, 500))
+    centre = view.mapFromScene(zones.to_rect((100, 300, 400, 500)).center())
+    QtTest.QTest.mouseClick(view.viewport(), Button.RightButton, pos=centre)
+    assert len(zones.zones) == 1
+    QtTest.QTest.mouseClick(view.viewport(), Button.RightButton, pos=centre)   # rien dessous
+    assert len(zones.zones) == 1
+    zones.add_zone(1, (100, 300, 400, 500))
+    result = zones.result_zones()
+    zones.close()
+    # retour au dialogue d'import : deux graphiques ajoutés, cochés, marqués « manuel »
+    assert dialog.apply_zones(result) == []
+    assert dialog.table.rowCount() == 5 and dialog.selected() == [0, 1, 2, 3, 4]
+    assert dialog.table.item(3, 2).text().endswith("(manuel)")
+    assert dialog.table.item(4, 7).text() == "0 (image)"          # à relever dans l'application
+    assert "2 désigné(s) à la main" in dialog.summary.text()
+    # nouvelle saisie : une zone manuelle retirée
+    auto, manual = dialog._zones()
+    assert len(manual) == 2
+    assert dialog.apply_zones([manual[0]]) == [] and dialog.table.rowCount() == 4
+    assert [dg.manual for dg in draft.graphs] == [False, False, False, True]
+    dialog.deleteLater()
+    zones.deleteLater()
+    app.processEvents()
+
+
 def test_dialogue_d_import_graphique_en_image(tmp_path):
     pytest.importorskip("pdfminer")
     pytest.importorskip("pypdfium2")
@@ -941,7 +1002,7 @@ def select_curves(ctrl, pairs):
     selection = ctrl.view.tree.selectionModel()
     selection.clearSelection()
     for g, d in pairs:
-        index = ctrl.tree_model.item(g).child(d).index()
+        index = ctrl.tree_item(g).child(d).index()
         selection.select(index, QItemSelectionModel.SelectionFlag.Select)
 
 
@@ -1015,7 +1076,7 @@ def test_selection_multiple_ctrl_et_maj(ctrl):
     tree.resize(250, 400)
     tree.show()
     QtWidgets.QApplication.processEvents()
-    root = ctrl.tree_model.item(0)
+    root = ctrl.tree_item(0)
 
     def click(d, modifier=QtCore.Qt.KeyboardModifier.NoModifier):
         rect = tree.visualRect(root.child(d).index())
@@ -1405,3 +1466,47 @@ def test_calculs_limites_a_huit_traces(ctrl):
     assert curve.visible and len(sig.shown()) == 8
     sig.reload()                                           # choix gardés au rechargement
     assert sig.plotted_count() == 8 and "S0:S0" in sig.hidden
+
+
+def test_arborescence_par_groupes(ctrl):
+    from PyQt6 import QtGui
+    from view.group_tree import GROUP_ROLE
+    graph = calibrated(ctrl)                                 # VCE(IC) sans unités : « Autre »
+    model, tree = ctrl.tree_model, ctrl.view.tree
+    assert model.rowCount() == 1 and model.item(0).text() == "Autre  (1)"
+    p = ctrl.view.params["graph"]
+    p["Grandeur X"], p["Unité X"], p["Grandeur Y"], p["Unité Y"] = "IC", "A", "VCE", "V"
+    assert model.item(0).text() == "Conduction  (1)"         # type v(i) d'après les axes
+    assert p["Type"] == "conduction" and p["Groupe"] == "conduction"
+    assert p["Variables"] == "VCE(IC)" and ctrl.tree_item(0).toolTip() == "VCE(IC)"
+    ctrl.add_image(graph_image(), "Zth")
+    zth = ctrl.component.graphs[1]
+    zth.x_axis, zth.y_axis = document.Axis("t", "s"), document.Axis("Zth", "K/W")
+    ctrl.rebuild_tree()
+    assert [model.item(r).data(GROUP_ROLE) for r in range(model.rowCount())] == [
+        "conduction", "thermal"]
+    # glisser le graphique Zth sur le dossier Conduction
+    tree.resize(300, 400)
+    tree.show()
+    QtWidgets.QApplication.processEvents()
+    target = tree.visualRect(model.item(0).index()).center()
+    mime = QtCore.QMimeData()
+    tree._dragged = 1
+    drop = QtGui.QDropEvent(QtCore.QPointF(target), QtCore.Qt.DropAction.MoveAction, mime,
+                            QtCore.Qt.MouseButton.LeftButton,
+                            QtCore.Qt.KeyboardModifier.NoModifier)
+    tree.dropEvent(drop)
+    tree._dragged = None
+    assert zth.group == "conduction" and model.rowCount() == 1 and ctrl.dirty
+    assert model.item(0).text() == "Conduction  (2)"
+    # liste « Groupe » des propriétés du graphique choisi
+    ctrl.select(1, None)
+    p["Groupe"] = "thermal"
+    assert zth.group == "thermal" and model.rowCount() == 2
+    assert not ctrl.move_graph(1, "thermal") and not ctrl.move_graph(1, "inconnu")
+    p["Type"] = "soa"
+    assert zth.kind == "soa"
+    # enregistré dans le projet
+    data = document.Component.from_dict(ctrl.component.to_dict())
+    assert (data.graphs[1].group, data.graphs[1].kind) == ("thermal", "soa")
+    assert data.graphs[0].group == ""                       # resté automatique

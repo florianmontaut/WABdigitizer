@@ -12,10 +12,15 @@ import pyqtgraph.parametertree as ptree
 
 from model.extraction import INTERPOLATIONS, METHODS
 from model.fit import PRESETS
+from model.datasheet import KINDS
+from model.groups import GROUPS
 from model.plecs import ROLES
 
 # libellé affiché -> rôle enregistré
 PLECS_ROLES = {label: key for key, label in ROLES.items()}
+# libellé affiché -> type / groupe enregistré (model.datasheet.KINDS, model.groups.GROUPS)
+KIND_LABELS = {label: key for key, label in KINDS.items()}
+GROUP_LABELS = {label: key for key, label in GROUPS.items()}
 
 CATEGORIES = ["", "IGBT", "MOSFET", "JFET", "Diode", "Thyristor", "Condensateur", "Inductance",
               "Transformateur", "Dissipateur", "Autre"]
@@ -53,6 +58,14 @@ def graph() -> ptree.Parameter:
         {"name": "Grandeur Y", "type": "str", "value": ""},
         {"name": "Unité Y", "type": "str", "value": ""},
         {"name": "Calibration", "type": "str", "value": "non calibré", "readonly": True},
+        {"name": "Type", "type": "list", "limits": KIND_LABELS, "value": "other",
+         "tip": "Représentation (sortie VDS(ID), RDS(on), énergies...) ; proposée d'après "
+                "les axes ou l'import PDF"},
+        {"name": "Groupe", "type": "list", "limits": GROUP_LABELS, "value": "other",
+         "tip": "Domaine du graphique (dossier de l'arborescence) ; proposé d'après le type. "
+                "Aussi : glisser le graphique sur un autre groupe"},
+        {"name": "Variables", "type": "str", "value": "", "readonly": True,
+         "tip": "Grandeurs du graphique et paramètres des courbes (conditions)"},
         {"name": "Rôle PLECS", "type": "list", "limits": PLECS_ROLES, "value": ""},
         {"name": "Modifier les valeurs des axes", "type": "action"},
     ])

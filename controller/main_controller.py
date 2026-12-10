@@ -18,8 +18,8 @@ from formules import FormulaError, units
 from qtsocle import options_panel, settings, theme
 from ressources import app_settings
 
-from model import (curvetrace, document, export, extraction, fit, library, mask, pdfimport,
-                   plecs, pointops, scope, sheet)
+from model import (curvetrace, document, export, extraction, fit, groups, library, mask,
+                   pdfimport, plecs, pointops, scope, sheet)
 from model.calibration import (AxisCalibration, CalibrationError, orthogonal_points,
                                to_four_points)
 from model.library import LibraryError
@@ -38,7 +38,7 @@ from view.main_window import IMAGE_SUFFIXES, qimage_to_array
 from view.pdf_import_dialog import PdfImportDialog
 from view.points_dialog import PointsDialog
 
-ROLE = QtCore.Qt.ItemDataRole.UserRole + 1
+from view.group_tree import GROUP_ROLE, ROLE          # noqa: E402  (arborescence)
 CLICK_TOLERANCE = 7          # pixels de l'écran
 MODEL_SAMPLES = 300
 UNDO_LIMIT = 200
@@ -163,6 +163,9 @@ class MainController(QtCore.QObject):
         view.tree.selectionModel().currentChanged.connect(self.tree_current_changed)
         view.tree.selectionModel().selectionChanged.connect(self._update_merge)
         self.tree_model.itemChanged.connect(self.tree_item_changed)
+        view.tree.graph_dropped.connect(self.move_graph)
+        self._tree_signature = None
+        self._graph_items = {}              # indice du graphique -> élément de l'arbre
         view.table.cellChanged.connect(self.table_cell_changed)
         for name, param in view.params.items():
             param.sigTreeStateChanged.connect(getattr(self, f"_{name}_changed"))
@@ -732,9 +735,12 @@ class MainController(QtCore.QObject):
         if ask and not self._ask_discard():
             return False
         path = pathlib.Path(path)
+        dialog = choose is None and QtWidgets.QApplication.platformName() != "offscreen"
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         try:
-            draft = pdfimport.prepare(path)
+            # avec le dialogue, un PDF sans graphique reconnu s'ouvre quand même : saisie
+            # manuelle des graphiques
+            draft = pdfimport.prepare(path, empty_ok=dialog)
         except pdfimport.PdfImportError as error:
             text = str(error)
             if "aucun graphique" in text:
@@ -745,7 +751,7 @@ class MainController(QtCore.QObject):
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         self._remember_dir(path)
-        if choose is None and QtWidgets.QApplication.platformName() != "offscreen":
+        if dialog:
             dialog = PdfImportDialog(draft, self.view)
             if not dialog.exec():
                 return False
@@ -956,35 +962,72 @@ class MainController(QtCore.QObject):
         self.view.message("Table interp(x; ...) copiée", 3000)
 
     # ============================================================ arborescence
+    def tree_layout(self) -> list:
+        """[(clé du groupe, [indices des graphiques])] : groupes non vides, ordre de GROUPS."""
+        found = {}
+        for g, graph in enumerate(self.component.graphs):
+            found.setdefault(groups.group_of(graph), []).append(g)
+        return [(key, found[key]) for key in groups.GROUPS if key in found]
+
+    def tree_item(self, g: int):
+        """Élément de l'arbre du graphique g (dans le dossier de son groupe)."""
+        return self._graph_items.get(g)
+
     def rebuild_tree(self):
         """
-        Arborescence graphiques / courbes. Même structure (mêmes nombres de graphiques et de
-        courbes) : éléments mis à jour sur place, sans vider le modèle (sinon l'arbre
-        disparaît, l'ascenseur revient en haut et la sélection le fait sauter). Structure
-        changée : reconstruite, ascenseur gardé, sans affichage intermédiaire.
+        Arborescence groupes / graphiques / courbes. Même structure (mêmes groupes, mêmes
+        graphiques et nombres de courbes) : éléments mis à jour sur place, sans vider le
+        modèle (sinon l'arbre disparaît, l'ascenseur revient en haut et la sélection le
+        fait sauter). Structure changée : reconstruite, ascenseur gardé, sans affichage
+        intermédiaire.
         """
         self._loading = True
         tree, model = self.view.tree, self.tree_model
         graphs = self.component.graphs
-        same = model.rowCount() == len(graphs) and all(
-            model.item(g).rowCount() == len(graph.datasets) for g, graph in enumerate(graphs))
+        layout = self.tree_layout()
+        signature = tuple((key, tuple((g, len(graphs[g].datasets)) for g in members))
+                          for key, members in layout)
+        same = signature == self._tree_signature and model.rowCount() == len(layout)
         if not same:
             scroll = tree.verticalScrollBar().value()
             tree.setUpdatesEnabled(False)
             model.clear()
-            for g, graph in enumerate(graphs):
-                item = QtGui.QStandardItem(theme.icon("image"), "")
-                item.setData((g, None), ROLE)
-                model.invisibleRootItem().appendRow(item)
-                for d in range(len(graph.datasets)):
-                    child = QtGui.QStandardItem()
-                    child.setData((g, d), ROLE)
-                    child.setCheckable(True)
-                    item.appendRow(child)
+            self._graph_items = {}
+            Flag = QtCore.Qt.ItemFlag
+            folder_icon = tree.style().standardIcon(
+                QtWidgets.QStyle.StandardPixmap.SP_DirIcon)
+            for key, members in layout:
+                folder = QtGui.QStandardItem(folder_icon, "")
+                folder.setData(None, ROLE)
+                folder.setData(key, GROUP_ROLE)
+                folder.setFlags(Flag.ItemIsEnabled | Flag.ItemIsSelectable | Flag.ItemIsDropEnabled)
+                font = folder.font()
+                font.setBold(True)
+                folder.setFont(font)
+                model.invisibleRootItem().appendRow(folder)
+                for g in members:
+                    item = QtGui.QStandardItem(theme.icon("image"), "")
+                    item.setData((g, None), ROLE)
+                    item.setData(key, GROUP_ROLE)
+                    folder.appendRow(item)
+                    self._graph_items[g] = item
+                    for d in range(len(graphs[g].datasets)):
+                        child = QtGui.QStandardItem()
+                        child.setData((g, d), ROLE)
+                        child.setData(key, GROUP_ROLE)
+                        child.setCheckable(True)
+                        child.setFlags(child.flags() & ~Flag.ItemIsDragEnabled)
+                        item.appendRow(child)
+            self._tree_signature = signature
         current = None
+        for r, (key, members) in enumerate(layout):
+            self._set_text(model.item(r), f"{groups.GROUPS[key]}  ({len(members)})")
         for g, graph in enumerate(graphs):
-            item = model.item(g)
+            item = self._graph_items[g]
             self._set_text(item, graph.name + ("" if graph.calibrated else "  (non calibré)"))
+            tip = groups.summary(graph)
+            if item.toolTip() != tip:
+                item.setToolTip(tip)
             if g == self.graph_index and self.dataset_index is None:
                 current = item
             for d, dataset in enumerate(graph.datasets):
@@ -1021,8 +1064,8 @@ class MainController(QtCore.QObject):
             item.setText(text)
 
     def tree_current_changed(self, current, _previous):
-        if self._loading or not current.isValid():
-            return
+        if self._loading or not current.isValid() or current.data(ROLE) is None:
+            return                              # dossier d'un groupe
         g, d = current.data(ROLE)
         if g == self.graph_index and d == self.dataset_index:
             return
@@ -1034,8 +1077,24 @@ class MainController(QtCore.QObject):
             self.point_selection = ()
             self.refresh_all()
 
+    def move_graph(self, g: int, group: str) -> bool:
+        """Graphique glissé sur un autre groupe (ou groupe choisi) : propriété, hors pile."""
+        if not self._editable() or not 0 <= g < len(self.component.graphs) \
+                or group not in groups.GROUPS:
+            return False
+        graph = self.component.graphs[g]
+        if groups.group_of(graph) == group:
+            return False
+        graph.group = group
+        self.set_dirty()
+        self.rebuild_tree()
+        if g == self.graph_index:
+            self.fill_properties()
+        self.view.message(f"{graph.name} : groupe {groups.GROUPS[group]}", 4000)
+        return True
+
     def tree_item_changed(self, item):
-        if self._loading:
+        if self._loading or item.data(ROLE) is None:
             return
         g, d = item.data(ROLE)
         if d is None:
@@ -1710,6 +1769,8 @@ class MainController(QtCore.QObject):
         """Courbes sélectionnées dans l'arborescence : [(graphique, courbe)] triées."""
         found = set()
         for index in self.view.tree.selectionModel().selectedIndexes():
+            if index.data(ROLE) is None:
+                continue
             g, d = index.data(ROLE)
             if d is not None:
                 found.add((g, d))
@@ -1951,6 +2012,11 @@ class MainController(QtCore.QObject):
                 return
         graph.name = param["Nom"]
         graph.plecs_role = param["Rôle PLECS"]
+        for child, change, value in changes:
+            if change == "value" and child.name() == "Type":
+                graph.kind = value or ""
+            elif change == "value" and child.name() == "Groupe":
+                graph.group = value or ""
         graph.x_axis.quantity, graph.x_axis.unit = param["Grandeur X"], param["Unité X"]
         graph.y_axis.quantity, graph.y_axis.unit = param["Grandeur Y"], param["Unité Y"]
         for child, change, _ in changes:
@@ -1960,6 +2026,10 @@ class MainController(QtCore.QObject):
                     self.view.message(f"{child.name()} : {units.describe(unit)}", 4000)
                 except ValueError as error:
                     self.view.message(f"{child.name()} : unité non reconnue ({error})", 6000)
+        self._loading = True                    # type et groupe automatiques : d'après les axes
+        param["Type"], param["Groupe"] = groups.kind_of(graph), groups.group_of(graph)
+        param["Variables"] = groups.summary(graph)
+        self._loading = False
         self.set_dirty()
         self.rebuild_tree()
         self.refresh_preview()
@@ -2109,10 +2179,11 @@ class MainController(QtCore.QObject):
 
     def _update_tree_counts(self):
         self._loading = True
-        for g in range(self.tree_model.rowCount()):
-            item = self.tree_model.item(g)
+        for g, item in self._graph_items.items():
+            if g >= len(self.component.graphs):
+                continue
             graph = self.component.graphs[g]
-            for d in range(item.rowCount()):
+            for d in range(min(item.rowCount(), len(graph.datasets))):
                 dataset = graph.datasets[d]
                 label = dataset.name + (f"  [{dataset.condition}]" if dataset.condition else "")
                 item.child(d).setText(label + f"  ({len(dataset)})")
@@ -2215,6 +2286,8 @@ class MainController(QtCore.QObject):
             p["Nom"] = graph.name
             p["Grandeur X"], p["Unité X"] = graph.x_axis.quantity, graph.x_axis.unit
             p["Grandeur Y"], p["Unité Y"] = graph.y_axis.quantity, graph.y_axis.unit
+            p["Type"], p["Groupe"] = groups.kind_of(graph), groups.group_of(graph)
+            p["Variables"] = groups.summary(graph)
             if graph.calibrated:
                 cal = graph.calibration
                 p["Calibration"] = (f"X {format_value(cal.x1)} → {format_value(cal.x2)}"

@@ -103,6 +103,15 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     orthonormée sur `PlotArea.markers()`. Légendes : `_match_captions` choisit les paires
     de la moins chère à la plus chère (écart vertical + largeur non recouverte) ;
     `reading_order` : rangées puis gauche à droite.
+    Saisie manuelle : `Draft.add_zone(page, cadre, partie)` (cadre en points du PDF) ->
+    `_vector_zone` (analyse vectorielle réduite aux caractères et tracés de la zone,
+    `_analyse_items` sans filtre de cadre de page), sinon `_raster_job` sur la découpe
+    à 200 dpi (`render_page`, `crop_image`), sinon graphique de l'image seule (non
+    calibré, « Courbe 1 » vide) ; `DraftGraph.manual` ; légende par `zone_caption`
+    (légende numérotée `FIGURE` à 110 pt et lignes serrées qui la suivent, sinon lignes
+    voisines) ; `Draft.remove` ; `prepare(empty_ok=True)` : brouillon vide (PDF scanné).
+    Comparer les `DraftGraph` par identité (`is`) : dataclass dont `__eq__` compare les
+    images numpy.
     Corpus de mise au point (fichiers de l'utilisateur, jamais versionnés) : voir la
     mémoire du projet ; `tests/test_pdfimport.py` fabrique ses PDF avec matplotlib.
   - `datasheet.py` : sens d'une datasheet, règles explicites sur le texte (pas de LLM :
@@ -205,6 +214,14 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     `Dataset.temperature` / `voltage` (PLECS) non lus : pas dans la fiche. Conditions :
     dans formules 0.2 (comparaisons, and / or / not, `if(c; a; b = nan)`, constante nan),
     rien de propre ici.
+  - `groups.py` : classement des graphiques : `GROUPS` (conduction, switching, gate,
+    thermal, other ; liste fixe pour les futurs modèles), `KIND_GROUPS` (type ->
+    groupe), `ROLE_GROUPS` (rôle PLECS -> groupe). `Graph.kind` / `Graph.group` vides =
+    automatiques : `kind_of` (`datasheet.classify` sur les axes et le nom), `group_of`.
+    L'import PDF écrit le type reconnu (`_assign_parts`, `add_zone`). `summary` :
+    « ID(VDS) · VGS : 6, 8, 10 V · Tj = 25 °C » (`parameters` : `signals.curve_parameters`
+    des courbes ; un paramètre qui varie = variable du réseau). Fiche JSON : `group`,
+    `kind` effectifs (`export.component_dict`), relus par `sheet`.
   - `pointops.py` : décimer / lisser une partie des points d'une courbe (indices
     sélectionnés, traités par morceaux contigus `runs`). `decimate` -> masque des points
     gardés (1 sur n, Douglas-Peucker perpendiculaire `extraction.simplify_mask`,
@@ -238,7 +255,13 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   (module), table cochable avec caractéristique et rôle PLECS (liste par ligne, écrit
   dans `Graph.plecs_role`), aperçu et détail ; graphique en image : graduations
   encadrées, extraits, valeurs lues en texte gris (champ vide = valeur lue, saisie =
-  remplacement ; `Draft.calibrate` dès que les quatre sont connues). `choice()` -> arguments de `Draft.component`. `MainController.open_pdf` / `import_pdf` (`choose` : indices sans
+  remplacement ; `Draft.calibrate` dès que les quatre sont connues). Table remplie par
+  `_fill_table` (cases par graphique `checked`, valeurs de graduations `tick_values`,
+  clés `id(DraftGraph)`) ; « Saisie manuelle... » -> `view/pdf_zones_dialog.py`
+  (`PdfZonesDialog` : pages rendues par `pdfimport.render_page` à 110 dpi, `PageView`
+  = QGraphicsView, cadre au bouton gauche, clic droit = zone manuelle retirée, zones
+  automatiques grisées, manuelles en bleu ; `result_zones`) -> `apply_zones` (zones
+  retirées : `Draft.remove`, nouvelles : `Draft.add_zone`). `choice()` -> arguments de `Draft.component`. `MainController.open_pdf` / `import_pdf` (`choose` : indices sans
   dialogue ; sans écran : graphiques de la partie `part`, la première par défaut) :
   nouveau composant sans fichier, marqué modifié, pile vidée (comme une ouverture).
   Commande grisée sans les paquets.
@@ -275,6 +298,12 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   nouvelle courbe (macro de la pile : points, masque effacé, insertion). `merge_curves` :
   courbes sélectionnées d'un même graphique (arborescence en sélection multiple) -> la
   première, morceaux reliés par `extraction.chain`, masques réunis (macro).
+  Arborescence groupes > graphiques > courbes (`view/group_tree.py` : `GroupTree`,
+  `ROLE` = (g, d) ou None pour un dossier, `GROUP_ROLE` = clé du groupe ; un graphique
+  glissé sur un autre groupe -> `graph_dropped` -> `move_graph`, propriété hors pile,
+  modèle Qt jamais déplacé par le glisser) ; `tree_layout`, `tree_item(g)`
+  (`_graph_items`), signature de structure `_tree_signature` ; propriétés du graphique
+  Type / Groupe / Variables (rafraîchies après un changement d'axes, `_loading`).
   `rebuild_tree` : met à jour sur place quand la structure est la même (pas de saut) ;
   ne remet la sélection que si l'élément courant n'est pas le bon (sinon Ctrl+clic, où
   Qt change l'élément courant avant d'inverser sa sélection, serait défait).
@@ -301,7 +330,7 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   au relâchement. Les propriétés (noms, unités, réglages) restent hors de la pile :
   `set_dirty()` ; l'étoile du titre = hors pile ou pile non propre.
 - `tests/` : `test_model.py` (calculs), `test_plecs.py`, `test_compare.py`, `test_zoom.py`,
-  `test_library.py`, `test_pdfimport.py`, `test_datasheet.py`, `test_plotimage.py`,
+  `test_library.py`, `test_groups.py`, `test_pdfimport.py`, `test_datasheet.py`, `test_plotimage.py`,
   `test_curvetrace.py` (relevé, légende, lecture des mots), `test_pointops.py`, `test_scope.py` (capture
   Tektronix synthétique, texte du panneau donné), `test_signals.py` (calculs entre signaux),
   `test_gui.py`
