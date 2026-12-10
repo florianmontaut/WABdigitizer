@@ -83,10 +83,10 @@ def parameters(graph) -> list:
     Paramètres des courbes : [(symbole, [(valeur SI, texte)])], dans l'ordre de première
     apparition ; un paramètre qui varie d'une courbe à l'autre est une variable du réseau.
     """
-    from .signals import curve_parameters           # « VGS = 7 V » des conditions et noms
+    from . import parameters as parameters_          # déclarés, puis conditions et noms
     found = {}
     for dataset in graph.datasets:
-        for key, (label, value) in curve_parameters(dataset).items():
+        for key, (label, value) in parameters_.of(graph, dataset).items():
             entry = found.setdefault(key, (label.split("=", 1)[0].strip(), {}))
             entry[1].setdefault(round(value, 12), label)
     return [(symbol, sorted(values.items())) for symbol, values in found.values()]

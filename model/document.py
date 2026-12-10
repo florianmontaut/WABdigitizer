@@ -6,7 +6,8 @@ et les courbes relevées sur chaque graphique.
     Component           nom, fabricant, référence, notes ; liste de Graph
     Graph               image, calibration, axes (grandeur, unité), grille de X commune ;
                         liste de Dataset
-    Dataset             points en pixels (vérité de l'image), condition (« Tj = 125 °C »),
+    Dataset             points en pixels (vérité de l'image), valeurs des paramètres
+                        variables du graphique, condition (note libre, lue en secours),
                         masque et couleur propres pour l'extraction automatique
 
 Les points sont gardés en pixels, comme dans WebPlotDigitizer : une nouvelle calibration
@@ -28,6 +29,7 @@ import numpy as np
 from .calibration import AxisCalibration
 from .extraction import ExtractionSettings
 from . import signals
+from .parameters import Parameter, VOLTAGE_SYMBOL, PAIR, parameter_key
 from .fit import FitResult
 from .plecs import PlecsSettings
 
@@ -68,7 +70,7 @@ def decode_array(data: dict | None) -> np.ndarray | None:
 class Dataset:
     name: str
     color: str = PALETTE[0]
-    condition: str = ""                 # condition de la courbe : « Tj = 125 °C », « VGE = 15 V »
+    condition: str = ""                 # note libre : « f = 1 MHz » (lue si non déclarée)
     pixels: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))
     visible: bool = True
     fit: FitResult | None = None
@@ -77,9 +79,9 @@ class Dataset:
     mask: np.ndarray | None = None      # (lignes, colonnes) bool
     curve_color: tuple = (0, 0, 0)
     tolerance: float = 120.0            # distance RGB admise
-    # export PLECS : conditions numériques (sinon lues dans condition)
-    temperature: float | None = None    # °C
-    voltage: float | None = None        # V, tension de commutation
+    # valeurs des paramètres variables du graphique : clé (parameter_key) -> valeur
+    # dans l'unité déclarée (model.parameters)
+    values: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.pixels = np.asarray(self.pixels, dtype=float).reshape(-1, 2)
@@ -153,8 +155,7 @@ class Dataset:
             out["fit"] = self.fit.to_dict()
         out["curve_color"] = list(self.curve_color)
         out["tolerance"] = self.tolerance
-        out["temperature"] = self.temperature
-        out["voltage"] = self.voltage
+        out["values"] = dict(self.values)
         out["mask"] = encode_array(self.mask) if self.mask is not None and self.mask.any() else None
         return out
 
@@ -168,7 +169,8 @@ class Dataset:
                    mask=decode_array(data.get("mask")),
                    curve_color=tuple(data.get("curve_color", (0, 0, 0))),
                    tolerance=float(data.get("tolerance", 120.0)),
-                   temperature=data.get("temperature"), voltage=data.get("voltage"))
+                   values={str(k): float(v) for k, v in (data.get("values") or {}).items()
+                           if v is not None})
 
 
 # ================================================================ graphique
@@ -195,6 +197,7 @@ class Graph:
     source: str = ""                             # fichier d'origine (information)
     kind: str = ""                               # type (datasheet.KINDS) ; vide : d'après les axes
     group: str = ""                              # groupe (groups.GROUPS) ; vide : d'après le type
+    parameters: list = field(default_factory=list)   # paramètres déclarés (Parameter)
 
     @property
     def calibrated(self) -> bool:
@@ -230,11 +233,18 @@ class Graph:
                 "calibration": self.calibration.to_dict() if self.calibration else None,
                 "extraction": self.extraction.to_dict(), "plecs_role": self.plecs_role,
                 "kind": self.kind, "group": self.group,
+                "parameters": [p.to_dict() for p in self.parameters],
                 "datasets": [d.to_dict(self.calibration) for d in self.datasets],
                 "image": encode_array(self.image)}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Graph":
+        graph = cls._from_dict(data)
+        _migrate_conditions(graph, data.get("datasets", []))
+        return graph
+
+    @classmethod
+    def _from_dict(cls, data: dict) -> "Graph":
         return cls(name=data["name"], source=data.get("source", ""),
                    image=decode_array(data.get("image")),
                    calibration=(AxisCalibration.from_dict(data["calibration"])
@@ -243,7 +253,36 @@ class Graph:
                    datasets=[Dataset.from_dict(d) for d in data.get("datasets", [])],
                    extraction=ExtractionSettings.from_dict(data.get("extraction")),
                    plecs_role=data.get("plecs_role", ""),
-                   kind=data.get("kind", ""), group=data.get("group", ""))
+                   kind=data.get("kind", ""), group=data.get("group", ""),
+                   parameters=[Parameter.from_dict(p) for p in data.get("parameters", [])])
+
+
+def _migrate_conditions(graph: Graph, datasets: list):
+    """
+    Anciens projets : champs Tj (°C) et Tension (V) des courbes -> paramètres déclarés
+    (Tj ; tension nommée d'après la condition, VCE = ..., sinon VDC).
+    """
+    known = {p.key for p in graph.parameters}
+    for field_, default, unit in (("temperature", "Tj", "°C"), ("voltage", "VDC", "V")):
+        values = [d.get(field_) for d in datasets]
+        if all(v is None for v in values):
+            continue
+        symbol = default
+        if field_ == "voltage":
+            for dataset in graph.datasets:
+                named = [s for s, _, _ in PAIR.findall(dataset.condition)
+                         if VOLTAGE_SYMBOL.match(parameter_key(s))]
+                if named:
+                    symbol = named[0]
+                    break
+        key = parameter_key(symbol)
+        if key in known:
+            continue
+        graph.parameters.append(Parameter(symbol, unit))
+        known.add(key)
+        for dataset, value in zip(graph.datasets, values):
+            if value is not None:
+                dataset.values[key] = float(value)
 
 
 # ================================================================ composant
@@ -257,6 +296,7 @@ class Component:
     graphs: list = field(default_factory=list)
     plecs: PlecsSettings = field(default_factory=PlecsSettings)
     computed: list = field(default_factory=list)   # voies calculées (signals.ComputedCurve)
+    tables: list = field(default_factory=list)     # fonctions tabulées (tables.TableDef)
 
     def add_graph(self, image: np.ndarray, name: str | None = None, source: str = "") -> Graph:
         graph = Graph(name=name or f"Graphique {len(self.graphs) + 1}", image=image,
@@ -271,7 +311,8 @@ class Component:
                 "category": self.category, "notes": self.notes,
                 "plecs": self.plecs.to_dict(),
                 "graphs": [g.to_dict() for g in self.graphs],
-                "computed": [c.to_dict() for c in self.computed]}
+                "computed": [c.to_dict() for c in self.computed],
+                "tables": [t.to_dict() for t in self.tables]}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Component":
@@ -283,7 +324,13 @@ class Component:
                    graphs=[Graph.from_dict(g) for g in data.get("graphs", [])],
                    plecs=PlecsSettings.from_dict(data.get("plecs")),
                    computed=[signals.ComputedCurve.from_dict(c)
-                             for c in data.get("computed", [])])
+                             for c in data.get("computed", [])],
+                   tables=[_table_def(t) for t in data.get("tables", [])])
+
+
+def _table_def(data: dict):
+    from .tables import TableDef           # tables -> compare -> document : import tardif
+    return TableDef.from_dict(data)
 
 
 def save(component: Component, path) -> None:

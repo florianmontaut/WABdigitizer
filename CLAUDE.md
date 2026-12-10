@@ -45,8 +45,11 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     spline, dans l'espace calibré), squelette + Douglas-Peucker.
   - `fit.py` : ajustement d'une formule formules de x (scipy `curve_fit`), départ par
     moindres carrés linéaires, formule numérique en sortie.
-  - `document.py` : `Component` > `Graph` (image, calibration, axes, grille commune) >
-    `Dataset` (points **en pixels**, condition, masque et couleur propres, modèle).
+  - `document.py` : `Component` > `Graph` (image, calibration, axes, grille commune,
+    `parameters` déclarés) > `Dataset` (points **en pixels**, `values` des paramètres
+    variables, condition = note libre, masque et couleur propres, modèle). Anciens champs
+    `temperature` / `voltage` des courbes -> paramètres Tj / VDC (ou VCE... lu dans la
+    condition) à la lecture (`_migrate_conditions`).
     Fichier `*.pdig.json` (« ParamDigitizer project v1 »), image et masques compressés dedans.
   - `export.py` : CSV, grille commune, `interp(...)`, fiche « ParamDigitizer component v1 ».
   - `plecs.py` : description thermique PLECS (XML « SemiconductorLibrary » 1.1). Rôle
@@ -214,6 +217,20 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     `Dataset.temperature` / `voltage` (PLECS) non lus : pas dans la fiche. Conditions :
     dans formules 0.2 (comparaisons, and / or / not, `if(c; a; b = nan)`, constante nan),
     rien de propre ici.
+  - `parameters.py` : paramètres déclarés d'un graphique (`Parameter` : symbole, unité,
+    valeur fixe ou None = variable, valeur par courbe dans `Dataset.values[clé]`, dans
+    l'unité déclarée). `parameter_key` (sans casse ni indices, Tvj = Tj), `PAIR` (repris
+    par signals). `of(graph, dataset)` / `resolve` : déclarés d'abord, puis condition et
+    nom (secours) ; `declared` -> fiche JSON (`"parameters"` du graphique et des courbes,
+    `compare.Curve.parameters`, relus par `sheet`) ; `signals.curve_parameters(curve,
+    declared=)` s'en sert, donc tables, `curve()` et `groups.summary` aussi. `infer`
+    (« Déduire des courbes », import PDF par `pdfimport._temperatures`) ; `problems`
+    (doublon de clé, unité inconnue, valeur manquante) ; `temperature` / `voltage` pour
+    PLECS (`plecs.curve_conditions(graph, dataset)`). Libellés : `label_of` (nom +
+    `variable_labels`, « VGS = ? » sans valeur, `curve_label` ne répète pas ce que dit le
+    nom ; sans déclaration : `legacy_label` « nom (condition) »), `incomplete` (orange
+    `MISSING_COLOR` dans l'arborescence, condition en infobulle) ; `compare.Curve.tags` /
+    `declared` / `short_label` pour le comparateur.
   - `groups.py` : classement des graphiques : `GROUPS` (conduction, switching, gate,
     thermal, other ; liste fixe pour les futurs modèles), `KIND_GROUPS` (type ->
     groupe), `ROLE_GROUPS` (rôle PLECS -> groupe). `Graph.kind` / `Graph.group` vides =
@@ -222,12 +239,38 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     « ID(VDS) · VGS : 6, 8, 10 V · Tj = 25 °C » (`parameters` : `signals.curve_parameters`
     des courbes ; un paramètre qui varie = variable du réseau). Fiche JSON : `group`,
     `kind` effectifs (`export.component_dict`), relus par `sheet`.
+  - `tables.py` : fonctions tabulées à plusieurs variables (lookup tables PLECS).
+    `build(courbes compare.Curve)` ->
+    `Table` : axes `TableAxis` (x commun, puis paramètres qui varient, lus par
+    `signals.curve_parameters` ; `network` : variable d'un même graphique d'abord, puis
+    celles qui varient d'un graphique à l'autre : ID(VDS; VGS; Tj) depuis deux réseaux
+    à 25 et 175 °C ; constants dans `fixed`), unités de la première courbe
+    (`compare.Frame`), `swap` (x(y), partie croissante gardée), grille de x (`count`
+    points de `x_min` à `x_max`, par défaut la plage relevée, sinon `x_values`), courbes
+    rééchantillonnées par `compare.value_at` (nan hors relevé ; `_snap` : case à 1e-6 de
+    l'étendue d'un bout de courbe posée dessus), combinaisons sans courbe interpolées le long
+    d'un axe de paramètre (`_blend_missing`), prolongement `extend` (none / linear /
+    constant) ; `origin` par case (relevée, interpolée, prolongée, vide). Évaluation
+    multilinéaire (`RegularGridInterpolator`, log10 sur les axes log), `evaluate(x,
+    VGS=..)` ; `to_dict` / `from_dict` (« ParamDigitizer table v1 », nan -> null).
+    `Table.locate` / `points` : indices et points d'une courbe source (`swapped`).
+    `component_curves(component, graphes)`. `TableDef` (recette : nom, graphiques par
+    leur nom, swap, extend, count, x_min / x_max) dans `Component.tables` (projet,
+    hors pile, `document._table_def` : import tardif, tables -> compare -> document) ;
+    `compatible_graphs` : même type (`groups.kind_of`) et mêmes dimensions. Suite
+    prévue : `table(...)` dans les formules avec paramètres en
+    signaux, fiche JSON, lois d'extrapolation (V, T, Rg) et export PLECS « Lookup
+    table and formula ».
   - `pointops.py` : décimer / lisser une partie des points d'une courbe (indices
     sélectionnés, traités par morceaux contigus `runs`). `decimate` -> masque des points
     gardés (1 sur n, Douglas-Peucker perpendiculaire `extraction.simplify_mask`,
     espacement minimal ; en pixels, bouts de chaque morceau gardés) ; `smooth` : Y seuls,
     coordonnées calibrées données par l'appelant, filtre (moyenne, Savitzky-Golay,
     médiane ; fenêtre impaire) calculé sur toute la courbe puis recopié sur la sélection.
+    `auto_decimate(component, max_points)` : décimation automatique des imports PDF et
+    oscilloscope (`MainController._auto_decimate`, options `import_decimate`,
+    `import_max_points` = 500), Douglas-Peucker perpendiculaire à 1 pixel sur les
+    courbes de plus de max_points points, hors pile (avant `set_component`).
   - `compare.py` : comparaison entre composants de tous types. Courbes regroupées par
     dimensions physiques (X, Y) de leurs unités (`formules.units`), sinon par noms des
     grandeurs ; `Frame` : unités communes (celles de la première courbe) ; valeurs au
@@ -251,6 +294,16 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   `MAX_SHOWN` = 8 tracés (signaux cochés + voies affichées, `plotted_count`) : nouveaux
   signaux (`seen`) décochés au-delà, cocher / afficher refusé (`_full`, barre d'état),
   voie ajoutée non affichée ; `shown()` coupé à 8 (projet relu).
+- `view/tables_window.py` + `controller/tables_controller.py` : fenêtre « Fonctions
+  tabulées » (Ctrl+Shift+L, menu Outils), non modale, créée une fois
+  (`MainController.open_tables`), contrôleur principal lu par `weakref.ref`, relue avec
+  la fenêtre des calculs (`_refresh_signals`). Liste des fonctions, définition
+  (ParameterTree : nom, graphiques proposés = compatibles avec ceux choisis, axes
+  échangés, prolongement, points, plage) ; coupe : une courbe par valeur du premier
+  paramètre, autres paramètres par listes (`set_slice`, listes gardées pendant leur
+  propre signal), points sources en marqueurs, prolongé en tirets ; table de la coupe,
+  cases colorées par origine (`CELL_COLORS`), « Copier la table » (`table_text`).
+  `add_function(graphs=)`, `set_value` pour les tests. Lecture seule : définition grisée.
 - `view/pdf_import_dialog.py` : import d'une datasheet PDF : identité modifiable, partie
   (module), table cochable avec caractéristique et rôle PLECS (liste par ligne, écrit
   dans `Graph.plecs_role`), aperçu et détail ; graphique en image : graduations
@@ -278,7 +331,8 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   détaché dans une vraie fenêtre (enfant de la fenêtre principale, `WA_QuitOnClose`
   faux) ; la croix refuse la fermeture et émet `closed` -> panneau réintégré, fenêtre
   masquée et réutilisée. `MainWindow.detach_preview` / `attach_preview` (le `PlotWidget`
-  quitte le partage `center`, hauteurs remises au retour), `detach_library` /
+  quitte le partage `center`, horizontal : image à gauche, aperçu à droite, écrans 16/9 ;
+  largeurs remises au retour), `detach_library` /
   `attach_library` (panneau sorti du dock, dock masqué, `actionLibraryPanel` grisée ; dock
   sans mode flottant), `attach_all` sur `closing` ; raccourcis partagés
   (`shared_actions`). Pas de mémorisation entre sessions.
@@ -290,6 +344,11 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   de vue sans limite : vue vide = bornes par défaut (`limit_empty`, [0, 1] dézoomable
   11 fois ; canevas sans image comme une image de 1000 pixels), posées dès la création
   des vues (avant tout rafraîchissement).
+- Propriétés du graphique : groupe « Paramètres » (`addText`, `sigAddNew` ->
+  `MainController.add_graph_parameter` ; sous-groupes `p<i>` Symbole / Unité / Valeur,
+  `removable` -> `remove_graph_parameter` ; « Déduire des courbes ») ; courbe : une ligne
+  `v:<clé>` par paramètre variable (`_fill_curve_values`). Hors pile (`set_dirty`) ;
+  `set_graph_parameter` pour les tests.
 - `view/` : `canvas.py` (image en row-major dans une ViewBox à Y inversé : pixels de
   l'image = coordonnées de la vue ; émet pressed / moved / released en pixels),
   `main_window.py`, `properties.py` (groupes du ParameterTree), `dialogs.py`.
@@ -332,7 +391,7 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
 - `tests/` : `test_model.py` (calculs), `test_plecs.py`, `test_compare.py`, `test_zoom.py`,
   `test_library.py`, `test_groups.py`, `test_pdfimport.py`, `test_datasheet.py`, `test_plotimage.py`,
   `test_curvetrace.py` (relevé, légende, lecture des mots), `test_pointops.py`, `test_scope.py` (capture
-  Tektronix synthétique, texte du panneau donné), `test_signals.py` (calculs entre signaux),
+  Tektronix synthétique, texte du panneau donné), `test_signals.py` (calculs entre signaux), `test_tables.py` (fonctions tabulées), `test_parameters.py` (paramètres déclarés),
   `test_gui.py`
   (contrôleurs sans écran).
 

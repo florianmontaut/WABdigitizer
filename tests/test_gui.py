@@ -276,11 +276,13 @@ def test_export_plecs_depuis_l_interface(ctrl, tmp_path):
     assert "catégorie" in ctrl.view.last_error
 
     ctrl.view.params["component"]["Catégorie"] = "IGBT"
-    ctrl.view.params["dataset"]["Condition"] = "Tj = 150 °C"
+    ctrl.view.params["dataset"]["Condition"] = "Tj = 150 °C"     # lue en secours
     assert not ctrl.export_plecs(path)
     assert "tension de commutation" in ctrl.view.last_error
-    ctrl.view.params["dataset"]["Tension (V)"] = "600"
-    assert ctrl.dataset.voltage == 600.0
+    ctrl.add_graph_parameter()                                   # VCE variable
+    ctrl.set_graph_parameter(0, symbol="VCE", unit="V")
+    ctrl.view.params["dataset"]["v:vce"] = "600"
+    assert ctrl.dataset.values == {"vce": 600.0}
 
     group = ctrl.view.params["component"].child("Export PLECS")
     group["Intervalles (axe auto)"] = 5
@@ -1142,6 +1144,7 @@ def scope_panel(monkeypatch):
 def test_importer_une_capture_d_oscilloscope(ctrl, scope_panel, tmp_path):
     from test_scope import capture
     img = capture()
+    ctrl.options["import_decimate"] = False              # tous les points relevés
     assert ctrl.import_scope(img, "essai.png")
     c = ctrl.component
     assert [g.name for g in c.graphs] == ["CH1", "CH2"] and c.name == "essai"
@@ -1151,6 +1154,12 @@ def test_importer_une_capture_d_oscilloscope(ctrl, scope_panel, tmp_path):
     high = (data[:, 0] > -0.9e-4) & (data[:, 0] < 3.9e-4)
     assert np.abs(data[high, 1] - 300).max() < 5          # créneau de 300 V
     assert ctrl.dirty and ctrl.path is None and "Capture d'oscilloscope" in c.notes
+    # décimation automatique (options Numérisation) : à 50 points
+    full = len(c.graphs[0].datasets[0])
+    ctrl.options.update(import_decimate=True, import_max_points=50)
+    assert ctrl.import_scope(img, "essai.png")
+    assert len(ctrl.component.graphs[0].datasets[0]) < full
+    assert "décimée" in ctrl.view.statusBar().currentMessage()
     # choix d'une seule voie
     assert ctrl.import_scope(img, "essai.png", choose=["CH2"])
     assert [g.name for g in ctrl.component.graphs] == ["CH2"]
@@ -1510,3 +1519,86 @@ def test_arborescence_par_groupes(ctrl):
     data = document.Component.from_dict(ctrl.component.to_dict())
     assert (data.graphs[1].group, data.graphs[1].kind) == ("thermal", "soa")
     assert data.graphs[0].group == ""                       # resté automatique
+
+
+def test_fonctions_tabulees(ctrl):
+    from model.tables import EMPTY
+    from test_tables import mosfet
+    ctrl.set_component(mosfet(), None)
+    ctrl.open_tables()
+    tab = ctrl.tables
+    assert tab.table is None and "Aucune fonction" in tab.view.summary.text()
+    definition = tab.add_function()               # graphique choisi + ceux de mêmes grandeurs
+    assert definition.graphs == ["Sortie 25", "Sortie 175"]
+    assert ctrl.component.tables == [definition] and ctrl.dirty
+    table = tab.table
+    assert table.title() == "ID(VDS; VGS; Tj)"
+    # coupe : une courbe par VGS à Tj = 25 °C, puis 175 °C
+    x, rows = tab.section()
+    assert [r[0] for r in rows] == ["VGS = 12 V", "VGS = 18 V"]
+    assert rows[1][1][-1] == pytest.approx(90)
+    assert tab.view.slice_bar.count() == 3          # « Tj : », liste, ressort
+    tab.set_slice(2, 1)
+    assert tab.section()[1][1][1][-1] == pytest.approx(60)
+    assert tab.view.values.rowCount() == 2 and tab.view.values.columnCount() == 50
+    text = tab.table_text()
+    assert text.splitlines()[0].startswith("ID \\ VDS (V)\t0\t") and "\t60" in text
+    # réglages : axes échangés, grille bornée, prolongement
+    tab.set_value("Axes échangés", True)
+    assert tab.table.title() == "VDS(ID; VGS; Tj)"
+    tab.set_value("Points en x", 11)
+    tab.set_value("Plage de x relevée", False)
+    tab.set_value("x max", 100.0)
+    tab.set_value("x min", 0.0)
+    assert tab.table.axes[0].values[-1] == pytest.approx(100)
+    assert np.any(tab.table.origin == EMPTY)
+    tab.set_value("Prolongement", "linear")
+    assert not np.any(tab.table.origin == EMPTY)
+    assert "prolongée" in tab.view.summary.text()
+    # graphique retiré : une seule température, Tj devient constant
+    tab.set_value(None, False, graph="Sortie 175")
+    assert tab.table.title() == "VDS(ID; VGS)" and "Tj = 25 °C" in tab.table.summary()
+    tab.set_value(None, False, graph="Sortie 25")
+    assert tab.table is None and "aucun graphique" in tab.view.summary.text()
+    tab.remove_function()
+    assert ctrl.component.tables == [] and tab.view.functions.count() == 0
+
+
+def test_parametres_declares(ctrl):
+    from test_tables import mosfet
+    ctrl.set_component(mosfet(), None)
+    ctrl.select(0, 1)
+    graph, curve = ctrl.view.params["graph"], ctrl.view.params["dataset"]
+    group = graph.child("Paramètres")
+    assert [c.name() for c in group.children()] == ["Déduire des courbes"]
+    # déduits des noms et conditions : VGS variable, Tj fixe
+    ctrl.infer_graph_parameters()
+    assert [(p.symbol, p.value) for p in ctrl.graph.parameters] == [("Tj", 25.0), ("VGS", None)]
+    assert group.child("p0")["Valeur"] == "25" and group.child("p1").opts["title"] == "VGS"
+    assert curve["v:vgs"] == "18" and not curve.child("v:vgs").opts.get("readonly")
+    assert "VGS : 12, 18 V" in graph["Variables"] and ctrl.dirty
+    # arborescence : nom seul (il dit déjà VGS), condition en infobulle
+    item = ctrl.tree_item(0).child(1)
+    assert item.text() == "VGS = 18 V  (2)" and item.toolTip() == "Tj = 25 °C"
+    # saisie par courbe, symbole renommé (valeurs gardées), Tj rendu variable
+    curve["v:vgs"] = "20"
+    assert ctrl.dataset.values["vgs"] == 20.0
+    ctrl.set_graph_parameter(1, symbol="V_GS")
+    assert group.child("p1").opts["title"] == "V_GS" and ctrl.dataset.values["vgs"] == 20.0
+    ctrl.set_graph_parameter(0, value="")
+    assert ctrl.graph.parameters[0].value is None
+    assert [c.name() for c in curve.children() if c.name().startswith("v:")] == ["v:tj", "v:vgs"]
+    # doublon signalé, paramètre retiré avec ses valeurs
+    ctrl.add_graph_parameter()
+    ctrl.set_graph_parameter(2, symbol="Vgs", unit="V")
+    assert "même paramètre" in ctrl.view.statusBar().currentMessage()
+    group.child("p2").remove()
+    assert len(ctrl.graph.parameters) == 2 and ctrl.dataset.values["vgs"] == 20.0
+    curve["v:tj"] = ""
+    assert item.text() == "VGS = 18 V · Tj = ? · V_GS = 20 V  (2)"
+    assert item.foreground().color().name() == "#e67e00"
+    group.child("p1").remove()
+    assert "vgs" not in ctrl.dataset.values and not curve.child("v:tj").value()
+    # autre graphique : sa propre déclaration
+    ctrl.select(1, 0)
+    assert [c.name() for c in group.children()] == ["Déduire des courbes"]

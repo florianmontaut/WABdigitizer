@@ -14,7 +14,7 @@ import pathlib
 import numpy as np
 from formules import lut
 
-from . import groups
+from . import groups, parameters
 from .extraction import interpolate
 
 COMPONENT_FORMAT = "ParamDigitizer component v1"
@@ -86,12 +86,15 @@ def component_dict(component) -> dict:
             data = dataset.data(graph.calibration)
             data = data[np.argsort(data[:, 0], kind="stable")]
             entry = {"name": dataset.name, "condition": dataset.condition,
+                     "parameters": [{"symbol": s, "unit": u, "value": v}
+                                    for s, u, v in parameters.declared(graph, dataset)],
                      "x": data[:, 0].tolist(), "y": data[:, 1].tolist()}
             if dataset.fit is not None:
                 entry["model"] = dataset.fit.to_dict()
             curves.append(entry)
         graphs.append({"name": graph.name,
                        "group": groups.group_of(graph), "kind": groups.kind_of(graph),
+                       "parameters": [p.to_dict() for p in graph.parameters],
                        "x": {"quantity": graph.x_axis.quantity, "unit": graph.x_axis.unit,
                              "log": graph.calibration.log_x},
                        "y": {"quantity": graph.y_axis.quantity, "unit": graph.y_axis.unit,

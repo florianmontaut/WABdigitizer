@@ -55,6 +55,7 @@ from formules import FormulaError, Interpreter, units
 from formules.nodes import ChannelNode, FuncNode
 
 from . import compare, export
+from .parameters import PAIR, SYMBOL_ALIASES, parameter_key, resolve
 
 TIME_NAMES = ("time", "t")
 AUTO, PERIOD = "auto", "period"
@@ -204,35 +205,16 @@ def curve_keys(curves: list, prefix: str = "") -> dict:
     return out
 
 
-# « VGE = 15 V », « Tvj=150°C », « IC = 100 mA » : symbole, nombre, unité
-PAIR = re.compile(r"([A-Za-z][\w()]*)\s*=\s*([-+−]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?)\s*"
-                  r"([a-zA-Zµ°Ω]*)")
-SYMBOL_ALIASES = {"tvj": "tj", "tvjop": "tj", "tjop": "tj"}
-
-
-def parameter_key(symbol: str) -> str:
-    """Symbole comparable : sans casse, sans indices (V_GE = VGE = Vge), Tvj = Tj."""
-    key = re.sub(r"[\s_()]", "", symbol).casefold()
-    return SYMBOL_ALIASES.get(key, key)
-
-
-def curve_parameters(curve) -> dict:
+def curve_parameters(curve, declared=None) -> dict:
     """
-    Paramètres d'une courbe lus dans sa condition puis dans son nom (« VGE = 15 V,
-    Tj = 25 °C ») : clé -> (texte, valeur en SI ; préfixe appliqué : 100 mA -> 0,1).
+    Paramètres d'une courbe : clé -> (texte, valeur en SI ; préfixe appliqué : 100 mA ->
+    0,1). Ceux déclarés par son graphique d'abord (compare.Curve.parameters, ou declared :
+    [(symbole, unité, valeur)]), puis ceux de sa condition et de son nom (« VGE = 15 V,
+    Tj = 25 °C ») pour les clés non déclarées.
     """
-    out = {}
-    for text in (curve.condition, curve.name):
-        for symbol, number, unit in PAIR.findall(text or ""):
-            value = float(number.replace("−", "-").replace(",", "."))
-            if unit:
-                try:
-                    value *= units.parse_unit(unit).scale
-                except units.UnitError:
-                    pass
-            label = f"{symbol} = {number}" + (f" {unit}" if unit else "")
-            out.setdefault(parameter_key(symbol), (label, value))
-    return out
+    if declared is None:
+        declared = getattr(curve, "parameters", ())
+    return resolve(declared, curve.condition, curve.name)
 
 
 def _same(a: float, b: float) -> bool:
@@ -315,7 +297,7 @@ def blend(a, b, weight: float, label: str = ""):
     keep = np.isfinite(y)
     name = label or f"{a.name} / {b.name}"
     return dataclasses.replace(a, name=f"{name} (interpolée)", condition=name,
-                               x=x[keep], y=y[keep])
+                               parameters=(), x=x[keep], y=y[keep])
 
 
 class CurveTables:

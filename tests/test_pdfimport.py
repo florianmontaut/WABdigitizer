@@ -7,7 +7,7 @@ pytest.importorskip("pypdfium2")
 matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
 
-from model import document, pdfimport                       # noqa: E402
+from model import document, parameters, pdfimport           # noqa: E402
 from model.pdfimport import PdfImportError                   # noqa: E402
 
 X = np.linspace(0.0, 4.0, 21)
@@ -110,10 +110,12 @@ def test_composant_brouillon(pdf):
     for dataset in out.datasets:
         data = dataset.data(out.calibration)
         assert np.allclose(data[:, 1], CURVES[dataset.name], rtol=2e-3, atol=0.5)
-        assert dataset.temperature in (25.0, 150.0) and dataset.condition == dataset.name
+        assert parameters.temperature(out, dataset) in (25.0, 150.0)
+        assert dataset.condition == dataset.name
     (on,) = eon.datasets
     assert np.allclose(on.data(eon.calibration)[:, 1], LOSSES["Eon"], rtol=2e-3)
-    assert on.condition == "Eon, VCE = 600 V, Tj = 150 °C" and on.temperature == 150.0
+    assert on.condition == "Eon, VCE = 600 V, Tj = 150 °C"
+    assert parameters.temperature(eon, on) == 150.0 and parameters.voltage(eon, on) == 600.0
     # export PLECS direct : conduction lue sur IC(VCE) (axes échangés), énergies à 600 V
     from model import plecs
     xml, _ = plecs.build(component)
@@ -210,7 +212,7 @@ def test_graphique_en_image(tmp_path):
     assert (graph.y_axis.quantity, graph.y_axis.unit) == ("ISD", "A")
     assert dg.kind == "diode" and graph.plecs_role == ""
     assert "Tvj = 25 °C" in dg.conditions
-    assert graph.datasets[0].temperature == 25
+    assert parameters.temperature(graph, graph.datasets[0]) == 25
     assert any("graphique en image" in w for w in dg.warnings)
     # graduations lues dans l'image : calibré dès l'import, signalé « à vérifier »
     assert graph.calibrated and dg.plot.read_values() == {"x1": 0, "x2": 6, "y1": 0, "y2": 60}
@@ -223,7 +225,7 @@ def test_graphique_en_image(tmp_path):
     assert np.allclose(ys, np.round(ys / 10) * 10, atol=0.3)
     # courbes relevées dans l'image : droite pleine 8x + 5, droite en tirets 4x + 5
     assert [d.name for d in graph.datasets] == ["Courbe 1 (plein)", "Courbe 2 (tirets)"]
-    assert all(d.temperature == 25 for d in graph.datasets)
+    assert all(parameters.temperature(graph, d) == 25 for d in graph.datasets)
     for dataset, slope in zip(graph.datasets, (8, 4)):
         x, y = calibration.pixel_to_data(dataset.pixels).T
         apart = x > 0.5                                  # départ commun : traits confondus

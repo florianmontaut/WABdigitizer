@@ -95,12 +95,13 @@ def parse_condition(text: str) -> tuple:
     return temperature, voltage
 
 
-def curve_conditions(dataset) -> tuple:
-    """(T, V) de la courbe : champs saisis, sinon lus dans la condition."""
+def curve_conditions(graph, dataset) -> tuple:
+    """(T, V) de la courbe : paramètres déclarés du graphique, sinon lus dans la condition."""
+    from . import parameters
     parsed_t, parsed_v = parse_condition(dataset.condition)
-    t = dataset.temperature if dataset.temperature is not None else parsed_t
-    v = dataset.voltage if dataset.voltage is not None else parsed_v
-    return t, v
+    t = parameters.temperature(graph, dataset)
+    v = parameters.voltage(graph, dataset)
+    return (t if t is not None else parsed_t), (v if v is not None else parsed_v)
 
 
 # ================================================================ axes et unités
@@ -196,13 +197,13 @@ def collect(component, role: str) -> list:
             if len(dataset) < 2:
                 continue
             name = f"{where} / « {dataset.name} »"
-            temperature, voltage = curve_conditions(dataset)
+            temperature, voltage = curve_conditions(graph, dataset)
             if temperature is None:
                 raise PlecsError(f"{name} : température de jonction inconnue "
-                                 "(champ Tj, ou « Tj = 125 °C » dans la condition)")
+                                 "(paramètre Tj du graphique)")
             if role != "conduction" and voltage is None:
                 raise PlecsError(f"{name} : tension de commutation inconnue "
-                                 "(champ Tension, ou « VCE = 600 V » dans la condition)")
+                                 "(paramètre VCE, VDS... du graphique)")
             data = dataset.data(graph.calibration)
             data = data[np.isfinite(data).all(axis=1)]
             if swap:

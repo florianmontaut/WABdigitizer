@@ -32,6 +32,19 @@ def schema(default_library: str) -> dict:
                 # libres (image tournée, axes ne se croisant pas à l'origine)
                 "Repère orthonormé (3 points : O, X2, Y2)": {
                     "type": "bool", "default": True, "key": "orthogonal_axes"},
+                # courbes relevées par l'import d'une datasheet PDF ou d'une capture
+                # d'oscilloscope : au-delà de ce nombre de points, Douglas-Peucker à
+                # 1 pixel (perpendiculaire), sans changement visible à l'écran
+                "Décimation automatique à l'import": {
+                    "type": "group",
+                    "children": {
+                        "Active": {"type": "bool", "default": True,
+                                   "key": "import_decimate"},
+                        "Nombre de points maximal par courbe": {
+                            "type": "int", "default": 500, "limits": [10, None],
+                            "key": "import_max_points"},
+                    },
+                },
             },
         },
         "Export": {

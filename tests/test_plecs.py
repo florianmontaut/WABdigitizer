@@ -58,9 +58,13 @@ def test_conditions_lues_dans_le_texte(text, expected):
     assert plecs.parse_condition(text) == expected
 
 
-def test_champs_prioritaires_sur_la_condition():
-    dataset = document.Dataset("c", condition="Tj = 25 °C, VCE = 600 V", temperature=150.0)
-    assert plecs.curve_conditions(dataset) == (150.0, 600.0)
+def test_parametres_declares_prioritaires_sur_la_condition():
+    from model.parameters import Parameter
+    graph = document.Graph("g", parameters=[Parameter("Tvj", "°C", 150.0),
+                                            Parameter("V_DS", "kV")])
+    dataset = document.Dataset("c", condition="Tj = 25 °C, VCE = 600 V", values={"vds": 0.8})
+    assert plecs.curve_conditions(graph, dataset) == (150.0, 800.0)
+    assert plecs.curve_conditions(document.Graph("h"), dataset) == (25.0, 600.0)
 
 
 def test_pas_rond():
@@ -181,10 +185,13 @@ def test_erreurs_explicites():
 
 def test_reglages_enregistres_dans_le_projet(tmp_path):
     component = reference_component()
-    component.graphs[0].datasets[0].voltage = 650.0
+    from model.parameters import Parameter
+    component.graphs[0].parameters.append(Parameter("VCE", "V"))
+    component.graphs[0].datasets[0].values["vce"] = 650.0
     path = tmp_path / "p.pdig.json"
     document.save(component, path)
     loaded = document.load(path)
     assert loaded.plecs == component.plecs
     assert loaded.graphs[2].plecs_role == "conduction"
-    assert loaded.graphs[0].datasets[0].voltage == 650.0
+    assert loaded.graphs[0].parameters == component.graphs[0].parameters
+    assert loaded.graphs[0].datasets[0].values["vce"] == 650.0

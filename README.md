@@ -26,6 +26,7 @@ python -m pytest tests
    approximatif suffit, l'aperçu suit la souris.
    Graphique tourné, ou axes qui ne se croisent pas à l'origine : décocher Options ›
    Numérisation › « Repère orthonormé » pour pointer 4 points libres X1, X2, Y1, Y2.
+   L'aperçu en unités physiques est à droite de l'image (écrans larges).
 3. **Relever** une courbe :
    - à la main (`A`) : clic = point, glisser = déplacer ; `D` : supprimer ;
    - ou automatiquement : pinceau (`B`) le long de la courbe, pipette (`P`) sur la courbe
@@ -60,7 +61,8 @@ python -m pytest tests
      Aperçu en direct sur l'image (croix vertes) ; sans sélection, toute la courbe.
      Chaque action est une seule étape d'annulation (qui rend la sélection). Le modèle
      ajusté n'est pas recalculé.
-4. **Condition** de la courbe (« Tj = 125 °C ») et unités des axes dans le panneau de droite.
+4. **Paramètres** du graphique et unités des axes dans le panneau de droite (voir
+   ci-dessous) ; la **condition** d'une courbe reste une note libre (« f = 1 MHz »).
 5. **Modèle** (`Ctrl+M`) : formule de x (`a*x^b`, `v0 + r*x + k*x^b`...) ajustée sur les
    points ; courbe du modèle en pointillés sur l'image pour vérification.
 6. **Enregistrer** (`*.pdig.json`, image comprise) et **publier** dans la librairie
@@ -107,9 +109,59 @@ reconnu par l'import PDF, sinon déduit des grandeurs et unités de ses axes ; l
 sur un autre groupe, ou listes **Type** / **Groupe** des propriétés du graphique (un
 choix fait à la main est gardé ; sinon type et groupe suivent les axes). **Variables**
 (propriétés, et infobulle dans l'arborescence) résume ce que couvre le graphique :
-« ID(VDS) · VGS : 6, 8, 10 V · Tj = 25 °C » (paramètres lus dans les conditions et les
-noms des courbes). Groupe et type sont enregistrés dans le projet et dans la fiche JSON
-(`"group"`, `"kind"`).
+« ID(VDS) · VGS : 6, 8, 10 V · Tj = 25 °C ». Groupe et type sont enregistrés dans le
+projet et dans la fiche JSON (`"group"`, `"kind"`).
+
+### Paramètres d'un graphique
+
+Les grandeurs dont dépendent les courbes en plus de x (VGS, Tj, VDS...) se **déclarent
+une fois par graphique** : propriétés du graphique, groupe **Paramètres**, bouton
+**Ajouter un paramètre** ; chacun a un **symbole**, une **unité** et une **valeur**.
+
+- Valeur remplie : commune à toutes les courbes (Tj = 25 °C sur une caractéristique
+  de sortie).
+- Valeur vide : paramètre **variable** ; chaque courbe a alors sa ligne de saisie
+  (« VGS (V) ») dans ses propriétés.
+- **Déduire des courbes** déclare ce qui est écrit dans les conditions et les noms
+  (« VGS = 10 V ») ; l'import PDF le fait de lui-même.
+- Un symbole est comparé sans casse ni indices (VGS = V_GS = Vgs, Tvj = Tj) : une même
+  grandeur déclarée deux fois, une unité inconnue ou une valeur de courbe manquante sont
+  signalées dans la barre d'état. Clic droit sur un paramètre : le retirer.
+
+Les courbes sont nommées partout (arborescence, légende de l'aperçu, comparateur, CSV)
+par leur nom suivi des valeurs des paramètres variables : « Courbe 1 · VGS = 10 V ». Ce
+que le nom dit déjà n'est pas répété ; une valeur manquante s'affiche « VGS = ? », en
+orange dans l'arborescence. La condition passe en infobulle. Un graphique sans paramètre
+déclaré garde l'affichage « nom (condition) ».
+
+Ces paramètres servent aux fonctions tabulées, à `curve()`, au résumé **Variables** et à
+l'export PLECS ; ils sont écrits dans la fiche JSON (`"parameters"` du graphique et de
+chaque courbe). Une courbe sans valeur déclarée est encore lue dans sa condition et son
+nom (anciens projets). Les champs Tj (°C) et Tension (V) des anciennes versions
+deviennent des paramètres déclarés à l'ouverture.
+
+## Fonctions tabulées
+
+**Outils > Fonctions tabulées...** (Ctrl+Shift+L) assemble un réseau de courbes en une
+fonction à plusieurs variables, comme les tables de PLECS : par exemple
+ID(VDS; VGS; Tj) depuis les caractéristiques de sortie à 25 °C et à 175 °C.
+
+- **Nouvelle fonction** part du graphique choisi dans la fenêtre principale et des
+  graphiques de même type et de mêmes grandeurs (le même réseau à d'autres
+  températures). Les variables sont les paramètres déclarés des graphiques (à défaut,
+  les conditions et noms des courbes) : celle du réseau d'abord, puis celles qui changent
+  d'un graphique à l'autre ; un paramètre constant est seulement noté.
+- **Définition** : graphiques sources, **axes échangés** (VDS(ID) depuis ID(VDS), comme
+  la conduction PLECS), **prolongement** au-delà des points relevés (aucun, linéaire,
+  constant), grille de x (nombre de points, plage relevée ou bornes saisies).
+- **Coupe** : une courbe par valeur du premier paramètre, les autres choisis par les
+  listes au-dessus du graphique ; points relevés en marqueurs, parties prolongées en
+  tirets. La **table** dessous donne les valeurs de la coupe, cases colorées selon leur
+  origine : relevée, interpolée entre deux courbes (combinaison sans courbe), prolongée,
+  vide. **Copier la table** : collage dans Excel.
+
+Les fonctions sont enregistrées dans le projet (leur définition : la table est
+reconstruite depuis les courbes).
 
 ## Importer une datasheet PDF
 
@@ -264,8 +316,8 @@ relevée (`abs(...)` pour un courant négatif) ; x converti dans l'unité de l'a
 courbe (mA -> A), résultat dans l'unité de son axe Y. Option `inverse` (3e argument) :
 courbe réciproque x(y), axes échangés, pour une courbe strictement monotone.
 Paramètres « symbole; valeur » (`VGE; 15`, `Tj; 150`, dans n'importe quel ordre, nombres
-en SI) : choisissent une courbe d'un réseau d'après sa condition ou son nom
-(« VGE = 15 V, Tj = 150 °C » ; sans casse ni indices, Tvj = Tj). Un nom qui désigne
+en SI) : choisissent une courbe d'un réseau d'après ses paramètres déclarés (à défaut sa
+condition ou son nom, « VGE = 15 V, Tj = 150 °C » ; sans casse ni indices, Tvj = Tj). Un nom qui désigne
 plusieurs courbes sans les départager donne une erreur qui liste les valeurs possibles.
 Une valeur entre deux courbes (`VGS; 8.5` entre 8 V et 9 V) donne une courbe interpolée
 linéairement entre elles à chaque x (en log sur un axe Y log), sur leur plage commune,
@@ -313,7 +365,8 @@ librairie est relue par
   et le 3e quadrant (valeurs absolues).
   Unités contrôlées (courant en A ou multiple, énergie en J ou multiple, tension en V).
 - Chaque courbe a sa **température** et, pour les énergies, sa **tension de commutation** :
-  champs Tj (°C) et Tension (V), sinon lus dans la condition (« Tj = 125 °C, VCE = 600 V »).
+  paramètres déclarés du graphique (Tj ; VCE, VDS, VCC, VDD, VR, VKA, VDC ou Vbus),
+  sinon lus dans la condition (« Tj = 125 °C, VCE = 600 V »).
 - Toutes les courbes sont rééchantillonnées sur un axe de courant commun (saisi, ou
   automatique) ; options : point (0, 0), ligne 0 V d'énergie nulle, facteur de sécurité
   `Csecu`, modèle thermique de Foster (lignes « R tau »).
@@ -323,6 +376,11 @@ librairie est relue par
 Panneau « Librairie » sous la fenêtre (`Ctrl+L` pour l'afficher ou le masquer), menu
 Librairie. Le dossier est l'option Général › « Répertoire de la librairie » (un partage
 réseau pour une librairie commune).
+
+**Décimation automatique à l'import** (Options › Numérisation) : les courbes d'une
+datasheet PDF ou d'une capture d'oscilloscope qui dépassent le nombre de points maximal
+(500 par défaut) sont simplifiées par Douglas-Peucker à 1 pixel : sans écart visible sur
+l'image, beaucoup moins de points. Désactivable dans le même onglet.
 
 **Fenêtres détachées** (menu Affichage, ou menu contextuel de l'aperçu / de la
 librairie) : l'aperçu en unités physiques et la librairie peuvent passer dans leur propre

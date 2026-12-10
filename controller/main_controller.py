@@ -23,22 +23,29 @@ from model import (curvetrace, document, export, extraction, fit, groups, librar
 from model.calibration import (AxisCalibration, CalibrationError, orthogonal_points,
                                to_four_points)
 from model.library import LibraryError
+from model.parameters import Parameter, infer as infer_parameters, problems as parameter_problems
+from model.parameters import incomplete as incomplete_curve, label_of as curve_label
 from model.plecs import PlecsError
 from controller.commands import (CalibrationCommand, InsertCommand, MaskCommand,
                                  PointsCommand, points_state, same_points)
 from controller.compare_controller import CompareController
 from controller.signals_controller import SignalsController
+from controller.tables_controller import TablesController
 from controller.library_controller import LibraryController
 from view import zoom
 from view.canvas import Mode
 from view.compare_window import CompareWindow
 from view.signals_window import SignalsWindow
+from view.tables_window import TablesWindow
 from view.dialogs import CalibrationDialog, format_value, parse_value
+from view import properties
 from view.main_window import IMAGE_SUFFIXES, qimage_to_array
 from view.pdf_import_dialog import PdfImportDialog
 from view.points_dialog import PointsDialog
 
 from view.group_tree import GROUP_ROLE, ROLE          # noqa: E402  (arborescence)
+
+MISSING_COLOR = "#e67e00"      # courbe à compléter : un paramètre variable sans valeur
 CLICK_TOLERANCE = 7          # pixels de l'écran
 MODEL_SAMPLES = 300
 UNDO_LIMIT = 200
@@ -80,6 +87,7 @@ class MainController(QtCore.QObject):
         self._outside_dirty = False      # modifications hors de la pile (propriétés)
         self.compare = None              # contrôleur de la fenêtre de comparaison
         self.signals = None              # contrôleur de la fenêtre des calculs entre signaux
+        self.tables = None               # contrôleur de la fenêtre des fonctions tabulées
         self.read_only = False           # fiche sans projet : consultation seulement
 
         # annuler / refaire : pile parentée à la vue, actions dans la barre et le menu
@@ -115,6 +123,7 @@ class MainController(QtCore.QObject):
         view.actionExportPlecs.triggered.connect(self.export_plecs)
         view.actionCompare.triggered.connect(self.open_compare)
         view.actionSignals.triggered.connect(self.open_signals)
+        view.actionTables.triggered.connect(self.open_tables)
         view.actionPublish.triggered.connect(self.publish)
         view.actionLibraryOpen.triggered.connect(self.library_open)
         view.actionLibraryCompare.triggered.connect(self.library_compare)
@@ -169,6 +178,7 @@ class MainController(QtCore.QObject):
         view.table.cellChanged.connect(self.table_cell_changed)
         for name, param in view.params.items():
             param.sigTreeStateChanged.connect(getattr(self, f"_{name}_changed"))
+        view.params["graph"].child("Paramètres").sigAddNew.connect(self.add_graph_parameter)
 
         view.canvas.set_brush_radius(self.options["brush_radius"])
         view.actionDark.setChecked(bool(self.options["dark_mode"]))
@@ -338,6 +348,9 @@ class MainController(QtCore.QObject):
         if self.signals is not None:
             self.signals.view.refresh_theme()
             self.signals.refresh_plots()
+        if self.tables is not None:
+            self.tables.view.refresh_theme()
+            self.tables.refresh()
 
     # ============================================================ comparaison
     def current_sheet(self):
@@ -384,9 +397,24 @@ class MainController(QtCore.QObject):
         self._refresh_signals()
 
     def _refresh_signals(self):
-        """Fenêtre des calculs ouverte : relue quand les courbes du composant changent."""
+        """Fenêtres des calculs et des fonctions ouvertes : relues quand les courbes du
+        composant changent."""
         if self.signals is not None and self.signals.view.isVisible():
             self.signals.reload()
+        if self.tables is not None and self.tables.view.isVisible():
+            self.tables.reload()
+
+    # ============================================================ fonctions tabulées
+    def open_tables(self, *_):
+        """Fenêtre non modale, créée une fois : fonctions tabulées du composant ouvert."""
+        if self.tables is None:
+            window = TablesWindow(self.view)
+            self.tables = TablesController(window, self.options, weakref.ref(self))
+        else:
+            self.tables.reload()
+        self.tables.view.show()
+        self.tables.view.raise_()
+        self.tables.view.activateWindow()
 
     # ============================================================ librairie
     def _library_folder(self) -> pathlib.Path:
@@ -650,9 +678,10 @@ class MainController(QtCore.QObject):
         if not component.graphs:
             self.view.error("Capture d'oscilloscope", f"{name} : aucune voie lue")
             return False
+        decimated = self._auto_decimate(component)
         self.set_component(component, None)
         self.set_dirty(True)                    # nouveau projet, pas encore enregistré
-        text = f"{name} : {len(component.graphs)} voie(s) numérisée(s)"
+        text = f"{name} : {len(component.graphs)} voie(s) numérisée(s)" + decimated
         if warnings:
             text += f" ; {len(warnings)} point(s) à vérifier (notes du composant)"
         self.view.message(text, 10000)
@@ -724,6 +753,17 @@ class MainController(QtCore.QObject):
         if path:
             self.import_pdf(path, ask=False)
 
+    def _auto_decimate(self, component) -> str:
+        """
+        Décimation automatique d'un import (options Numérisation) : courbes de plus de
+        import_max_points points simplifiées à 1 pixel. Texte pour la barre d'état.
+        """
+        if not self.options.get("import_decimate", True):
+            return ""
+        curves, removed = pointops.auto_decimate(
+            component, int(self.options.get("import_max_points", 500)))
+        return f" ; {curves} courbe(s) décimée(s) ({removed} points retirés)" if curves else ""
+
     def import_pdf(self, path, choose=None, ask=True, part=None) -> bool:
         """
         Datasheet PDF vectorielle -> nouveau composant (sans fichier, à enregistrer) :
@@ -765,11 +805,13 @@ class MainController(QtCore.QObject):
             self.view.message("Aucun graphique choisi : rien n'est importé", 5000)
             return False
         component, warnings = draft.component(**choice)
+        decimated = self._auto_decimate(component)
         self.set_component(component, None)
         self.set_dirty(True)                    # nouveau projet, pas encore enregistré
         curves = sum(len(g.datasets) for g in component.graphs)
         title = component.part_number or path.name
-        text = f"{title} : {len(component.graphs)} graphique(s), {curves} courbe(s) importés"
+        text = (f"{title} : {len(component.graphs)} graphique(s), {curves} courbe(s) "
+                "importés" + decimated)
         if len(draft.parts) > 1:
             other = [p for p in draft.parts if p != (choice.get("part") or draft.parts[0])]
             text += f" ; partie {other[0]} : importer le PDF une seconde fois"
@@ -876,7 +918,8 @@ class MainController(QtCore.QObject):
                                    extrapolate=settings_.extrapolate)
         sep, dec = self.options["separator"], self.options["decimal"]
         header = [graph.x_axis.label("X")] + [
-            f"{graph.y_axis.label('Y')} [{d.name}{' ; ' + d.condition if d.condition else ''}]"
+            f"{graph.y_axis.label('Y')} [{curve_label(graph, d)}"
+            f"{' ; ' + d.condition if d.condition else ''}]"
             for d in graph.datasets]
         lines = [sep.join(header)]
         for row in table:
@@ -1032,8 +1075,13 @@ class MainController(QtCore.QObject):
                 current = item
             for d, dataset in enumerate(graph.datasets):
                 child = item.child(d)
-                label = dataset.name + (f"  [{dataset.condition}]" if dataset.condition else "")
-                self._set_text(child, label + f"  ({len(dataset)})")
+                self._set_text(child, curve_label(graph, dataset) + f"  ({len(dataset)})")
+                if child.toolTip() != dataset.condition:
+                    child.setToolTip(dataset.condition)
+                brush = QtGui.QBrush(QtGui.QColor(MISSING_COLOR)) \
+                    if incomplete_curve(graph, dataset) else None
+                if child.data(QtCore.Qt.ItemDataRole.ForegroundRole) != brush:
+                    child.setData(brush, QtCore.Qt.ItemDataRole.ForegroundRole)
                 state = (QtCore.Qt.CheckState.Checked if dataset.visible
                          else QtCore.Qt.CheckState.Unchecked)
                 if child.checkState() != state:
@@ -2006,9 +2054,20 @@ class MainController(QtCore.QObject):
         if self._loading or self.graph is None:
             return
         graph = self.graph
-        for child, change, _ in changes:
+        group = param.child("Paramètres")
+        for child, change, data in changes:
             if change == "activated" and child.name() == "Modifier les valeurs des axes":
                 self.edit_axis_values()
+                return
+            if change == "activated" and child.name() == "Déduire des courbes":
+                self.infer_graph_parameters()
+                return
+            if change == "childRemoved" and child is group:
+                self.remove_graph_parameter(int(data.name()[1:]))
+                return
+            if change == "value" and child.parent() is not None \
+                    and child.parent().parent() is group:
+                self._graph_parameter_edited(child.parent())
                 return
         graph.name = param["Nom"]
         graph.plecs_role = param["Rôle PLECS"]
@@ -2051,13 +2110,21 @@ class MainController(QtCore.QObject):
                 return
         dataset.name = param["Nom"]
         dataset.condition = param["Condition"]
-        for field, label in (("temperature", "Tj (°C)"), ("voltage", "Tension (V)")):
-            text = param[label].strip()
+        for child in param.children():
+            if not child.name().startswith("v:"):
+                continue
+            key, text = child.name()[2:], str(child.value()).strip()
             try:
-                setattr(dataset, field, parse_value(text) if text else None)
+                if text:
+                    dataset.values[key] = parse_value(text)
+                else:
+                    dataset.values.pop(key, None)
             except ValueError as error:
-                self.view.message(f"{label} : {error}", 5000)
+                self.view.message(f"{child.opts.get('title')} : {error}", 5000)
         dataset.color = pg.mkColor(param["Couleur"]).name()
+        self._loading = True
+        self.view.params["graph"]["Variables"] = groups.summary(self.graph)
+        self._loading = False
         self.set_dirty()
         self.rebuild_tree()
         self.refresh_curves()
@@ -2185,8 +2252,7 @@ class MainController(QtCore.QObject):
             graph = self.component.graphs[g]
             for d in range(min(item.rowCount(), len(graph.datasets))):
                 dataset = graph.datasets[d]
-                label = dataset.name + (f"  [{dataset.condition}]" if dataset.condition else "")
-                item.child(d).setText(label + f"  ({len(dataset)})")
+                item.child(d).setText(curve_label(graph, dataset) + f"  ({len(dataset)})")
         self._loading = False
 
     def refresh_calibration_markers(self):
@@ -2237,7 +2303,7 @@ class MainController(QtCore.QObject):
             data = dataset.data(cal)
             xs.append(data[:, 0])
             ys.append(data[:, 1])
-            name = dataset.name + (f" ({dataset.condition})" if dataset.condition else "")
+            name = curve_label(graph, dataset)
             plot.plot(data[:, 0], data[:, 1], pen=pg.mkPen(dataset.color, width=1.5),
                       symbol="o", symbolSize=5, symbolBrush=dataset.color, name=name)
             model = self.model_pixels(graph, dataset)
@@ -2288,6 +2354,7 @@ class MainController(QtCore.QObject):
             p["Grandeur Y"], p["Unité Y"] = graph.y_axis.quantity, graph.y_axis.unit
             p["Type"], p["Groupe"] = groups.kind_of(graph), groups.group_of(graph)
             p["Variables"] = groups.summary(graph)
+            self._fill_graph_parameters()
             if graph.calibrated:
                 cal = graph.calibration
                 p["Calibration"] = (f"X {format_value(cal.x1)} → {format_value(cal.x2)}"
@@ -2298,6 +2365,111 @@ class MainController(QtCore.QObject):
                 p["Calibration"] = "non calibré"
         self._loading = False
         self.fill_extraction()
+
+    def _fill_graph_parameters(self):
+        """Paramètres déclarés du graphique courant : un sous-groupe chacun."""
+        group = self.view.params["graph"].child("Paramètres")
+        for child in list(group.children()):
+            if child.name().startswith("p"):
+                group.removeChild(child)
+        for i, parameter in enumerate(self.graph.parameters if self.graph else []):
+            value = "" if parameter.value is None else format_value(parameter.value)
+            group.addChild(properties.graph_parameter(i, parameter.symbol, parameter.unit,
+                                                      value))
+
+    def _fill_curve_values(self):
+        """Une ligne par paramètre variable du graphique, après la condition."""
+        p, graph, dataset = self.view.params["dataset"], self.graph, self.dataset
+        for child in list(p.children()):
+            if child.name().startswith("v:"):
+                p.removeChild(child)
+        if graph is None or dataset is None:
+            return
+        position = p.children().index(p.child("Condition")) + 1
+        seen = set()
+        for parameter in graph.parameters:
+            key = parameter.key
+            if parameter.fixed or not key or key in seen:
+                continue
+            seen.add(key)
+            value = dataset.values.get(key)
+            p.insertChild(position, properties.curve_value(
+                key, parameter.heading(), "" if value is None else format_value(value)))
+            position += 1
+
+    # ------------------------------------------------------------ paramètres déclarés
+    def add_graph_parameter(self, *_, symbol="", unit="", value=None):
+        """Bouton « Ajouter un paramètre » : paramètre vide (ou donné, pour les tests)."""
+        if self.graph is None or not self._editable():
+            return
+        self.graph.parameters.append(Parameter(symbol, unit, value))
+        self._parameters_changed(rebuild=True)
+
+    def remove_graph_parameter(self, index: int):
+        """Paramètre retiré (menu du sous-groupe) ; les valeurs des courbes aussi."""
+        graph = self.graph
+        if graph is None or not 0 <= index < len(graph.parameters):
+            return
+        removed = graph.parameters.pop(index)
+        if removed.key not in {p.key for p in graph.parameters}:
+            for dataset in graph.datasets:
+                dataset.values.pop(removed.key, None)
+        self._parameters_changed(rebuild=True)
+
+    def infer_graph_parameters(self):
+        """« Déduire des courbes » : paramètres écrits dans les conditions et les noms."""
+        if self.graph is None or not self._editable():
+            return
+        added = infer_parameters(self.graph)
+        self._parameters_changed(rebuild=True, quiet=True)
+        self.view.message(f"{len(added)} paramètre(s) déclaré(s) : "
+                          + ", ".join(p.heading() for p in added) if added
+                          else "Aucun nouveau paramètre dans les conditions et les noms", 5000)
+
+    def set_graph_parameter(self, index: int, symbol=None, unit=None, value=None):
+        """Saisie d'un paramètre déclaré (pour les tests) : comme dans l'arbre."""
+        group = self.view.params["graph"].child("Paramètres").child(f"p{index}")
+        for name, text in (("Symbole", symbol), ("Unité", unit), ("Valeur", value)):
+            if text is not None:
+                group[name] = text
+
+    def _graph_parameter_edited(self, group):
+        graph = self.graph
+        index = int(group.name()[1:])
+        if graph is None or index >= len(graph.parameters):
+            return
+        parameter = graph.parameters[index]
+        old_key = parameter.key
+        parameter.symbol, parameter.unit = group["Symbole"].strip(), group["Unité"].strip()
+        text = str(group["Valeur"]).strip()
+        try:
+            parameter.value = parse_value(text) if text else None
+        except ValueError as error:
+            self.view.message(f"{parameter.symbol or 'Paramètre'} : {error}", 5000)
+        new_key = parameter.key
+        others = {p.key for p in graph.parameters if p is not parameter}
+        if old_key and new_key != old_key and new_key not in others:
+            for dataset in graph.datasets:         # symbole renommé : valeurs gardées
+                if old_key in dataset.values:
+                    dataset.values[new_key] = dataset.values.pop(old_key)
+        group.setOpts(title=parameter.symbol or "(sans symbole)")
+        self._parameters_changed()
+
+    def _parameters_changed(self, rebuild=False, quiet=False):
+        """Déclaration changée : sous-groupes (rebuild), lignes de la courbe, résumé."""
+        self._loading = True
+        if rebuild:
+            self._fill_graph_parameters()
+        self.view.params["graph"]["Variables"] = groups.summary(self.graph)
+        self._fill_curve_values()
+        self._loading = False
+        self.set_dirty()
+        self.rebuild_tree()
+        self.refresh_preview()
+        self._refresh_signals()
+        problems = parameter_problems(self.graph)
+        if problems and not quiet:
+            self.view.message("Paramètres : " + " ; ".join(problems[:2]), 6000)
 
     def fill_extraction(self):
         self._loading = True
@@ -2323,8 +2495,7 @@ class MainController(QtCore.QObject):
         p.setOpts(visible=dataset is not None)
         if dataset is not None:
             p["Nom"], p["Condition"] = dataset.name, dataset.condition
-            p["Tj (°C)"] = "" if dataset.temperature is None else format_value(dataset.temperature)
-            p["Tension (V)"] = "" if dataset.voltage is None else format_value(dataset.voltage)
+            self._fill_curve_values()
             p["Couleur"] = QtGui.QColor(dataset.color)
             p["Points"] = len(dataset)
         self._loading = False

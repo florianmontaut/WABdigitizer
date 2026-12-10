@@ -157,6 +157,9 @@ class MainWindow(QtWidgets.QMainWindow):
                                "Formules sur les courbes du composant (puissance, énergie, "
                                "dérivée...), signaux non synchrones interpolés",
                                "Ctrl+Shift+M")
+        self.actionTables = a("Fonctions tabulées...", "table",
+                              "Fonctions à plusieurs variables depuis des réseaux de courbes : "
+                              "ID(VDS; VGS; Tj)...", "Ctrl+Shift+L")
 
         # librairie
         self.actionPublish = a("Publier dans la librairie", "publish",
@@ -242,6 +245,7 @@ class MainWindow(QtWidgets.QMainWindow):
         menu = self.menuBar().addMenu("&Outils")
         menu.addAction(self.actionCompare)
         menu.addAction(self.actionSignals)
+        menu.addAction(self.actionTables)
         menu = self.menuBar().addMenu("&Édition")
         self.editMenu = menu
         menu.addAction(self.actionCopyTable)
@@ -270,13 +274,14 @@ class MainWindow(QtWidgets.QMainWindow):
         menu = self.preview_plot.vb.menu
         menu.addSeparator()
         menu.addAction(self.actionDetachPreview)
-        center = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        # image à gauche, aperçu à droite : écrans 16/9, plus larges que hauts
+        center = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         self.center = center
         center.addWidget(self.canvas)
         center.addWidget(self.preview)
-        center.setStretchFactor(0, 3)
+        center.setStretchFactor(0, 1)
         center.setStretchFactor(1, 1)
-        center.setSizes([600, 220])
+        center.setSizes([500, 400])
 
         self.parameters = ptree.ParameterTree(showHeader=False)
         self.params = {"component": properties.component(), "graph": properties.graph(),
@@ -390,7 +395,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.attach_library() if self.library_detached else self.detach_library()
 
     def detach_preview(self):
-        """Aperçu en unités physiques dans sa fenêtre ; l'image prend toute la hauteur."""
+        """Aperçu en unités physiques dans sa fenêtre ; l'image prend toute la largeur."""
         if self.preview_detached:
             return
         self._preview_sizes = self.center.sizes()
@@ -402,7 +407,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.preview_window.raise_()
 
     def attach_preview(self, *_):
-        """Aperçu remis sous l'image, à sa hauteur d'avant."""
+        """Aperçu remis à droite de l'image, à sa largeur d'avant."""
         if not self.preview_detached:
             return
         widget = self.preview_window.release()

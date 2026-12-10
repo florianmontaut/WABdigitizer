@@ -18,6 +18,7 @@ import numpy as np
 from formules import units
 
 from . import document, export, library
+from .parameters import label as parameter_label, parameter_key
 
 
 class CompareError(ValueError):
@@ -65,6 +66,9 @@ class Curve:
     y_axis: Axis
     x: np.ndarray           # dans l'unité de son axe
     y: np.ndarray
+    parameters: tuple = ()  # paramètres déclarés : ((symbole, unité, valeur), ...)
+    tags: tuple = ()        # valeurs des paramètres variables : (« VGS = 10 V », ...)
+    declared: bool = False  # son graphique déclare des paramètres (sinon : condition)
 
     @property
     def key(self) -> str:
@@ -73,8 +77,15 @@ class Curve:
 
     @property
     def label(self) -> str:
-        text = f"{self.component} — {self.name}"
-        return f"{text} ({self.condition})" if self.condition else text
+        return f"{self.component} — {self.short_label}"
+
+    @property
+    def short_label(self) -> str:
+        """« Courbe 1 · VGS = 10 V » (parameters.curve_label)."""
+        from .parameters import curve_label, legacy_label
+        if not self.declared:
+            return legacy_label(self.name, self.condition)
+        return curve_label(self.name, self.tags)
 
     @property
     def characteristic(self):
@@ -126,6 +137,8 @@ def curves_of(sheet: dict, source: str) -> list:
                       bool(graph["x"].get("log", False)))
         y_axis = Axis(graph["y"].get("quantity", ""), graph["y"].get("unit", ""),
                       bool(graph["y"].get("log", False)))
+        variable = [(p.get("symbol", ""), parameter_key(str(p.get("symbol", ""))))
+                    for p in graph.get("parameters", []) if p.get("value") is None]
         for curve in graph.get("curves", []):
             x = np.asarray(curve.get("x", []), dtype=float)
             y = np.asarray(curve.get("y", []), dtype=float)
@@ -137,8 +150,26 @@ def curves_of(sheet: dict, source: str) -> list:
                              source=source, graph=graph.get("name", ""),
                              name=curve.get("name", ""), condition=curve.get("condition", ""),
                              x_axis=x_axis, y_axis=y_axis,
-                             x=x[keep][order], y=y[keep][order]))
+                             x=x[keep][order], y=y[keep][order],
+                             parameters=tuple((str(p.get("symbol", "")), str(p.get("unit", "")),
+                                               float(p["value"]))
+                                              for p in curve.get("parameters", [])
+                                              if p.get("value") is not None),
+                             tags=_tags(variable, curve.get("parameters", [])),
+                             declared=bool(graph.get("parameters"))))
     return out
+
+
+def _tags(variable, values) -> tuple:
+    """Libellés des paramètres variables d'une courbe de fiche (« VGS = ? » sans valeur)."""
+    known = {parameter_key(str(p.get("symbol", ""))): p for p in values
+             if p.get("value") is not None}
+    out = []
+    for symbol, key in variable:
+        p = known.get(key)
+        out.append(f"{symbol} = ?" if p is None
+                   else parameter_label(symbol, float(p["value"]), str(p.get("unit", ""))))
+    return tuple(out)
 
 
 def library_files(folder) -> list:

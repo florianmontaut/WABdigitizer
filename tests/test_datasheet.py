@@ -102,10 +102,12 @@ def test_conduction_plecs_sur_sortie_et_jfet():
     graph.x_axis, graph.y_axis = document.Axis("VDS", "V"), document.Axis("ID", "A")
     graph.plecs_role = "conduction"
     graph.datasets[0].set_data([(0.5, 50), (1.0, 100), (2.0, 200)], graph.calibration)
-    graph.datasets[0].temperature = 25.0
+    from model.parameters import Parameter
+    graph.parameters = [Parameter("Tj", "°C")]
+    graph.datasets[0].values["tj"] = 25.0
     third = graph.add_dataset("3e quadrant")
     third.set_data([(-2.0, -200), (-1.0, -100)], graph.calibration)
-    third.temperature = 150.0
+    third.values["tj"] = 150.0
     curves = plecs.collect(c, "conduction")
     assert np.allclose(curves[0]["i"], [50, 100, 200]) and np.allclose(curves[0]["y"], [0.5, 1, 2])
     assert np.allclose(curves[1]["i"], [100, 200]) and np.allclose(curves[1]["y"], [1, 2])

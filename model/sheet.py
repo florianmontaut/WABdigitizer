@@ -13,6 +13,7 @@ import numpy as np
 from . import document, export
 from .calibration import AxisCalibration, to_four_points
 from .fit import FitResult
+from .parameters import Parameter, parameter_key
 
 WIDTH, HEIGHT = 900, 600            # image de remplacement (pixels)
 MARGIN = 60
@@ -103,10 +104,16 @@ def component_from_sheet(sheet: dict, source: str = "") -> tuple:
                                                     y_info.get("unit", "")))
         graph.calibration = calibration
         graph.kind, graph.group = data.get("kind", ""), data.get("group", "")
+        graph.parameters = [Parameter.from_dict(p) for p in data.get("parameters", [])]
+        variable = {p.key: p for p in graph.parameters if not p.fixed}
         for c, (curve, x, y) in enumerate(curves):
             dataset = document.Dataset(name=curve.get("name", "") or f"Courbe {c + 1}",
                                        color=document.PALETTE[c % len(document.PALETTE)],
                                        condition=curve.get("condition", ""))
+            for item in curve.get("parameters", []):
+                key = parameter_key(str(item.get("symbol", "")))
+                if key in variable and item.get("value") is not None:
+                    dataset.values[key] = float(item["value"])
             dataset.set_data(np.column_stack((x, y)), calibration)
             if curve.get("model"):
                 try:

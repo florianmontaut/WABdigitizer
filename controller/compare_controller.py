@@ -164,7 +164,7 @@ class CompareController(QtCore.QObject):
             if curve.characteristic != self.characteristic:
                 continue
             haystack = " ".join((curve.component, curve.category, curve.graph, curve.name,
-                                 curve.condition)).lower()
+                                 curve.condition, *curve.tags)).lower()
             if text and text not in haystack:
                 continue
             out.append(curve)
@@ -193,7 +193,9 @@ class CompareController(QtCore.QObject):
                                             f"/ {curve.x_axis.label()}")
                 component.appendRow(graph)
                 nodes[graph_key] = graph
-            item = QtGui.QStandardItem(curve.name + (f"  ({curve.condition})" if curve.condition else ""))
+            item = QtGui.QStandardItem(curve.short_label)
+            if curve.condition and curve.declared:
+                item.setToolTip(curve.condition)
             item.setCheckable(True)
             item.setCheckState(QtCore.Qt.CheckState.Checked if curve.key in self.selected
                                else QtCore.Qt.CheckState.Unchecked)

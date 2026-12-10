@@ -64,22 +64,45 @@ def graph() -> ptree.Parameter:
         {"name": "Groupe", "type": "list", "limits": GROUP_LABELS, "value": "other",
          "tip": "Domaine du graphique (dossier de l'arborescence) ; proposé d'après le type. "
                 "Aussi : glisser le graphique sur un autre groupe"},
+        {"name": "Paramètres", "type": "group", "addText": "Ajouter un paramètre",
+         "tip": "Grandeurs dont dépendent les courbes (VGS, Tj...) : valeur commune, ou vide "
+                "pour une valeur par courbe", "children": [
+            {"name": "Déduire des courbes", "type": "action",
+             "tip": "Déclare les paramètres écrits dans les conditions et les noms des "
+                    "courbes (« VGS = 10 V »)"},
+         ]},
         {"name": "Variables", "type": "str", "value": "", "readonly": True,
-         "tip": "Grandeurs du graphique et paramètres des courbes (conditions)"},
+         "tip": "Grandeurs du graphique et paramètres des courbes"},
         {"name": "Rôle PLECS", "type": "list", "limits": PLECS_ROLES, "value": ""},
         {"name": "Modifier les valeurs des axes", "type": "action"},
     ])
+
+
+def graph_parameter(index: int, symbol: str, unit: str, value: str) -> dict:
+    """Paramètre déclaré n° index du graphique : symbole, unité, valeur (vide : variable)."""
+    return {"name": f"p{index}", "title": symbol or "(sans symbole)", "type": "group",
+            "removable": True, "children": [
+                {"name": "Symbole", "type": "str", "value": symbol,
+                 "tip": "VGS, Tj, VDS... (comparé sans casse ni indices : V_GS = VGS)"},
+                {"name": "Unité", "type": "str", "value": unit,
+                 "tip": "V, °C, A... (unités de formules)"},
+                {"name": "Valeur", "type": "str", "value": value,
+                 "tip": "Valeur commune à toutes les courbes ; vide : une valeur par courbe"},
+            ]}
+
+
+def curve_value(key: str, heading: str, value: str) -> dict:
+    """Valeur d'un paramètre variable du graphique pour la courbe choisie."""
+    return {"name": f"v:{key}", "title": heading, "type": "str", "value": value,
+            "tip": "Paramètre variable déclaré par le graphique"}
 
 
 def dataset() -> ptree.Parameter:
     return ptree.Parameter.create(name="Courbe", type="group", children=[
         {"name": "Nom", "type": "str", "value": ""},
         {"name": "Condition", "type": "str", "value": "",
-         "tip": "Condition de la courbe : Tj = 125 °C, VGE = 15 V..."},
-        {"name": "Tj (°C)", "type": "str", "value": "",
-         "tip": "Vide : lue dans la condition (« Tj = 125 °C »)"},
-        {"name": "Tension (V)", "type": "str", "value": "",
-         "tip": "Tension de commutation ; vide : lue dans la condition (« VCE = 600 V »)"},
+         "tip": "Note libre (f = 1 MHz...) ; un paramètre non déclaré par le graphique y est "
+                "encore lu (« VGS = 10 V »)"},
         {"name": "Couleur", "type": "color", "value": "#d62728"},
         {"name": "Points", "type": "int", "value": 0, "readonly": True},
         {"name": "Trier par X", "type": "action"},

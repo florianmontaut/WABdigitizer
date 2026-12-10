@@ -46,3 +46,24 @@ def test_lisser_seulement_la_selection():
     assert np.allclose(pointops.smooth(spike, range(20, 30), "median", 5)[:, 1], 0)
     mean = pointops.smooth(np.c_[x, x], range(50), "mean", 4)    # fenêtre paire -> 5
     assert np.allclose(mean[2:-2, 1], x[2:-2])
+
+
+def test_decimation_automatique_a_l_import():
+    from model.document import Component, Dataset, Graph
+    from model.pointops import auto_decimate
+    x = np.arange(0, 1000.0)
+    line = np.c_[x, 500 - 0.3 * x]                         # droite : 2 points suffisent
+    noisy = np.c_[x, 500 + 0.4 * np.sin(x)]                # écarts < 1 px : droite
+    wavy = np.c_[x, 500 + 50 * np.sin(x / 50)]
+    g = Graph("G")
+    g.datasets = [Dataset("droite", pixels=line), Dataset("bruit", pixels=noisy),
+                  Dataset("sinus", pixels=wavy), Dataset("courte", pixels=line[:100])]
+    curves, removed = auto_decimate(Component(graphs=[g]), 500)
+    assert curves == 3                                     # « courte » sous le seuil
+    assert [len(d) for d in g.datasets[:2]] == [2, 2] and len(g.datasets[3]) == 100
+    kept = g.datasets[2].pixels
+    assert 10 < len(kept) < 200 and removed == 3 * 1000 - 4 - len(kept)
+    # écart à la courbe d'origine : 1 pixel perpendiculaire, donc 1 / cos(pente) en Y
+    # (pente au plus 1 ici)
+    rebuilt = np.interp(x, kept[:, 0], kept[:, 1])
+    assert np.abs(rebuilt - wavy[:, 1]).max() <= np.sqrt(2)

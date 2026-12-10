@@ -67,6 +67,28 @@ def decimate(pixels, indices, method: str, value: float) -> np.ndarray:
     return keep
 
 
+IMPORT_TOLERANCE = 1.0          # pixels : décimation automatique à l'import
+
+
+def auto_decimate(component, max_points: int, tolerance: float = IMPORT_TOLERANCE) -> tuple:
+    """
+    Courbes de plus de max_points points : Douglas-Peucker perpendiculaire à tolerance
+    pixels (bouts gardés), sur toute la courbe. Rend (courbes décimées, points retirés).
+    """
+    curves = removed = 0
+    for graph in component.graphs:
+        for dataset in graph.datasets:
+            if len(dataset) <= max_points:
+                continue
+            keep = simplify_mask(dataset.pixels, tolerance, mode="perpendicular")
+            if keep.all():
+                continue
+            removed += int((~keep).sum())
+            curves += 1
+            dataset.pixels = dataset.pixels[keep]
+    return curves, removed
+
+
 def _odd(window: int, count: int) -> int:
     window = max(3, int(window))
     window += 1 - window % 2

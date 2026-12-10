@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import curvetrace, datasheet, plotimage
+from . import curvetrace, datasheet, parameters, plotimage
 from .calibration import AxisCalibration, CalibrationError, to_four_points
 from .document import PALETTE, Axis, Component, Dataset, Graph
 
@@ -1213,7 +1213,7 @@ class Draft:
             if dg.kind != "other" or dg.found.x is not None:
                 dg.graph.kind = dg.kind
             dg.part = part or (self.parts[0] if self.parts else "Composant")
-            temperatures = [d.temperature for d in dg.graph.datasets]
+            temperatures = _temperatures(dg.graph)
             dg.graph.plecs_role = "" if not dg.graph.calibrated else datasheet.plecs_role(
                 dg.kind, temperatures, dg.energy,
                 diode_part=dg.part == "Diode" and len(self.parts) > 1)
@@ -1433,9 +1433,6 @@ def _interpret(g, image, calibration, to_pixels, source) -> list:
                           condition=condition if "=" in condition else "",
                           pixels=pixels[keep])
         dataset.curve_color = tuple(int(round(255 * v)) for v in curve.color)
-        m = TEMPERATURE.search(condition)
-        if m:
-            dataset.temperature = float(m.group(1).replace("−", "-").replace(",", "."))
         energy = (datasheet.energy_kind(label) or datasheet.energy_kind(yq)
                   or datasheet.energy_kind(title) or "")
         curves.append((dataset, energy))
@@ -1537,9 +1534,6 @@ def _interpret_raster(g, image, area, source) -> list:
         name = datasheet.plain(own) or f"Courbe {k + 1} ({curve.style})"
         dataset = Dataset(name=name, condition=condition if "=" in condition else "",
                           pixels=curve.points.copy())
-        m = TEMPERATURE.search(condition)
-        if m:
-            dataset.temperature = float(m.group(1).replace("−", "-").replace(",", "."))
         energy = datasheet.energy_kind(label) or ""
         curves.append((dataset, energy))
     if traced:
@@ -1633,6 +1627,22 @@ def _magnitudes(polylines) -> list:
     return scores
 
 
+def _temperatures(graph) -> list:
+    """
+    Température de chaque courbe (°C ou None) ; déclare au passage les paramètres lus dans
+    les conditions et les noms (parameters.infer).
+    """
+    parameters.infer(graph)
+    out = []
+    for dataset in graph.datasets:
+        t = parameters.temperature(graph, dataset)
+        if t is None:
+            m = TEMPERATURE.search(dataset.condition)
+            t = float(m.group(1).replace("−", "-").replace(",", ".")) if m else None
+        out.append(t)
+    return out
+
+
 def _assign_parts(graphs, category) -> list:
     """Parties et rôles PLECS : module IGBT avec graphiques de diode -> IGBT + Diode."""
     module = category == "IGBT" and any(dg.diode for dg in graphs)
@@ -1640,7 +1650,7 @@ def _assign_parts(graphs, category) -> list:
     for dg in graphs:
         dg.part = "Diode" if module and dg.diode else parts[0]
         dg.graph.kind = dg.kind                   # type reconnu ; groupe d'après lui
-        temperatures = [d.temperature for d in dg.graph.datasets]
+        temperatures = _temperatures(dg.graph)
         dg.graph.plecs_role = "" if not dg.graph.calibrated else datasheet.plecs_role(
             dg.kind, temperatures, dg.energy, diode_part=module and dg.diode)
     return parts
