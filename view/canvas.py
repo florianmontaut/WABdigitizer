@@ -61,7 +61,8 @@ class ImageCanvas(pg.GraphicsLayoutWidget):
     moved = QtCore.pyqtSignal(float, float, bool)       # x, y, bouton gauche enfoncé
     released = QtCore.pyqtSignal(float, float)
     nudged = QtCore.pyqtSignal(float, float)            # flèches : déplacement en pixels
-    key_command = QtCore.pyqtSignal(str)                # "delete", "next", "previous"
+    key_command = QtCore.pyqtSignal(str)                # "delete", "next", "previous",
+    # "next_incomplete", "previous_incomplete" (Tab hors calibration et ajout)
     # rectangle Ctrl + glisser : x0, y0, x1, y1 (pixels de l'image), Maj (ajout)
     area_selected = QtCore.pyqtSignal(float, float, float, float, bool)
     context_menu = QtCore.pyqtSignal(QtCore.QPoint)     # clic droit : position à l'écran
@@ -294,6 +295,11 @@ class ImageCanvas(pg.GraphicsLayoutWidget):
             self.key_command.emit("delete")
             return True
         if self.mode not in (Mode.CALIBRATE, Mode.ADD):
+            if key in (QtCore.Qt.Key.Key_Tab, QtCore.Qt.Key.Key_Backtab):
+                back = (key == QtCore.Qt.Key.Key_Backtab
+                        or modifiers & QtCore.Qt.KeyboardModifier.ShiftModifier)
+                self.key_command.emit("previous_incomplete" if back else "next_incomplete")
+                return True
             return False
         if key in self.ARROWS:
             dx, dy = self.ARROWS[key]

@@ -173,6 +173,8 @@ class MainController(QtCore.QObject):
         view.tree.selectionModel().selectionChanged.connect(self._update_merge)
         self.tree_model.itemChanged.connect(self.tree_item_changed)
         view.tree.graph_dropped.connect(self.move_graph)
+        view.tree.tab_pressed.connect(self.next_incomplete)
+        view.actionNextIncomplete.triggered.connect(lambda *_: self.next_incomplete(1))
         self._tree_signature = None
         self._graph_items = {}              # indice du graphique -> élément de l'arbre
         view.table.cellChanged.connect(self.table_cell_changed)
@@ -1439,6 +1441,9 @@ class MainController(QtCore.QObject):
                                 "Ajuster un point", index, new_index, merge=True))
 
     def key_command(self, command):
+        if command.endswith("_incomplete"):
+            self.next_incomplete(1 if command.startswith("next") else -1)
+            return
         dataset = self.dataset
         if dataset is None or not len(dataset):
             return
@@ -2398,6 +2403,37 @@ class MainController(QtCore.QObject):
             position += 1
 
     # ------------------------------------------------------------ paramètres déclarés
+    def next_incomplete(self, step: int = 1):
+        """
+        Courbe suivante (step = 1) ou précédente (-1), dans l'ordre de l'arborescence,
+        dont un paramètre variable du graphique n'a pas de valeur ; on reprend au début
+        après la dernière. Rend (graphique, courbe) ou None (toutes complètes).
+        """
+        graphs = self.component.graphs
+        order = [(g, d) for _, members in self.tree_layout() for g in members
+                 for d in range(len(graphs[g].datasets))]
+        todo = [(g, d) for g, d in order if incomplete_curve(graphs[g], graphs[g].datasets[d])]
+        if not todo:
+            self.view.message("Aucune courbe à compléter : chaque paramètre variable a sa "
+                              "valeur", 4000)
+            return None
+        current = (self.graph_index, self.dataset_index)
+        if current in order:
+            start = order.index(current)
+        else:                              # graphique seul choisi : à partir de lui
+            start = next((i - (step > 0) for i, (g, _) in enumerate(order)
+                          if g == self.graph_index), -1 if step > 0 else 0)
+        n = len(order)
+        target = next(order[(start + step * k) % n] for k in range(1, n + 1)
+                      if order[(start + step * k) % n] in todo)
+        self.select(*target)
+        graph, dataset = graphs[target[0]], graphs[target[0]].datasets[target[1]]
+        missing = [p.symbol for p in graph.parameters
+                   if not p.fixed and p.key and p.key not in dataset.values]
+        self.view.message(f"À compléter ({todo.index(target) + 1}/{len(todo)}) : "
+                          f"{graph.name} › {dataset.name} — " + ", ".join(missing), 6000)
+        return target
+
     def add_graph_parameter(self, *_, symbol="", unit="", value=None):
         """Bouton « Ajouter un paramètre » : paramètre vide (ou donné, pour les tests)."""
         if self.graph is None or not self._editable():

@@ -13,6 +13,7 @@ GROUP_ROLE = QtCore.Qt.ItemDataRole.UserRole + 2    # clé du groupe (dossier et
 
 class GroupTree(QtWidgets.QTreeView):
     graph_dropped = QtCore.pyqtSignal(int, str)
+    tab_pressed = QtCore.pyqtSignal(int)        # Tab : +1, Maj+Tab : -1 (courbe à compléter)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -21,6 +22,17 @@ class GroupTree(QtWidgets.QTreeView):
         self.setDropIndicatorShown(True)
         self.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.DragDrop)
         self._dragged = None                # indice du graphique glissé
+
+    def event(self, event):
+        # Tab passerait au widget suivant : courbe à compléter suivante / précédente
+        if (event.type() == QtCore.QEvent.Type.KeyPress
+                and event.key() in (QtCore.Qt.Key.Key_Tab, QtCore.Qt.Key.Key_Backtab)):
+            back = (event.key() == QtCore.Qt.Key.Key_Backtab
+                    or event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
+            self.tab_pressed.emit(-1 if back else 1)
+            event.accept()
+            return True
+        return super().event(event)
 
     @staticmethod
     def graph_of(index):

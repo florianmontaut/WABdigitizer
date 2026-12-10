@@ -1602,3 +1602,36 @@ def test_parametres_declares(ctrl):
     # autre graphique : sa propre déclaration
     ctrl.select(1, 0)
     assert [c.name() for c in group.children()] == ["Déduire des courbes"]
+
+
+def test_courbe_a_completer_suivante(ctrl):
+    from PyQt6 import QtCore, QtGui
+    from model.parameters import infer
+    from test_tables import mosfet
+    component = mosfet()
+    for graph in component.graphs[:2]:
+        infer(graph)
+        graph.image = np.full((100, 100, 3), 255, np.uint8)    # canevas : touches lues
+    component.graphs[0].datasets[1].values.clear()           # Sortie 25 / VGS = 18 V
+    component.graphs[1].datasets[0].values.clear()           # Sortie 175 / VGS = 12 V
+    ctrl.set_component(component, None)
+    ctrl.select(0, 0)
+    assert ctrl.next_incomplete() == (0, 1)
+    assert "(1/2)" in ctrl.view.statusBar().currentMessage()
+    assert ctrl.next_incomplete() == (1, 0)
+    assert ctrl.next_incomplete() == (0, 1)                  # reprise au début
+    assert ctrl.next_incomplete(-1) == (1, 0)
+    # Tab dans l'arborescence et sur le canevas (hors ajout de points)
+    tab = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Tab,
+                          QtCore.Qt.KeyboardModifier.NoModifier)
+    ctrl.view.tree.event(tab)
+    assert (ctrl.graph_index, ctrl.dataset_index) == (0, 1)
+    ctrl.view.canvas.handle_key(QtCore.Qt.Key.Key_Backtab,
+                                QtCore.Qt.KeyboardModifier.ShiftModifier)
+    assert (ctrl.graph_index, ctrl.dataset_index) == (1, 0)
+    # tout complété
+    ctrl.view.params["dataset"]["v:vgs"] = "12"
+    ctrl.select(0, 1)
+    ctrl.view.params["dataset"]["v:vgs"] = "18"
+    assert ctrl.next_incomplete() is None
+    assert "Aucune courbe" in ctrl.view.statusBar().currentMessage()

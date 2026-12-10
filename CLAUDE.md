@@ -230,7 +230,10 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     `variable_labels`, « VGS = ? » sans valeur, `curve_label` ne répète pas ce que dit le
     nom ; sans déclaration : `legacy_label` « nom (condition) »), `incomplete` (orange
     `MISSING_COLOR` dans l'arborescence, condition en infobulle) ; `compare.Curve.tags` /
-    `declared` / `short_label` pour le comparateur.
+    `declared` / `short_label` pour le comparateur. `MainController.next_incomplete(step)`
+    (ordre de `tree_layout`, reprise au début) : Tab / Maj+Tab dans l'arborescence
+    (`GroupTree.tab_pressed`) et sur le canevas hors calibration / ajout (`key_command`
+    « next_incomplete ») ; `actionNextIncomplete` (raccourci affiché seulement).
   - `groups.py` : classement des graphiques : `GROUPS` (conduction, switching, gate,
     thermal, other ; liste fixe pour les futurs modèles), `KIND_GROUPS` (type ->
     groupe), `ROLE_GROUPS` (rôle PLECS -> groupe). `Graph.kind` / `Graph.group` vides =

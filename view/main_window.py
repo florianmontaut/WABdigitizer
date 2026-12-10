@@ -125,6 +125,10 @@ class MainWindow(QtWidgets.QMainWindow):
                              "Courbes sélectionnées d'un même graphique (Ctrl+clic dans "
                              "l'arborescence) -> une seule courbe, morceaux reliés bout à bout",
                              "Ctrl+Shift+J")
+        # raccourci affiché seulement : Tab est lu par l'arborescence et le canevas
+        self.actionNextIncomplete = a("Courbe à compléter suivante	Tab", None,
+                                      "Courbe suivante dont un paramètre variable du "
+                                      "graphique n'a pas de valeur (Maj+Tab : précédente)")
         self.actionDelete = a("Supprimer la sélection", "trash",
                               "Supprimer le graphique ou la courbe sélectionné")
         # points sélectionnés par zone (Ctrl + glisser sur l'image, ou lignes de la table)
@@ -217,7 +221,7 @@ class MainWindow(QtWidgets.QMainWindow):
         menu.addSeparator()
         for act in (self.actionClearMask, self.actionDetection, self.actionExtract,
                     self.actionFit, self.actionAddCurve, self.actionSplit, self.actionMerge,
-                    self.actionDelete):
+                    self.actionNextIncomplete, self.actionDelete):
             menu.addAction(act)
         menu = self.menuBar().addMenu("&Points")
         self.pointsMenu = menu               # aussi menu contextuel du canevas (clic droit)

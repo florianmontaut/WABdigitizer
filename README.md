@@ -75,7 +75,7 @@ Clavier (cliquer d'abord dans l'image) :
 | Flèches | calibration : dernier repère placé, ou repère cliqué ; ajout : point sélectionné. Un pixel de l'écran par appui (Maj ×10, Ctrl ×0,1) : plus on zoome, plus le déplacement est fin |
 | Suppr | supprime les points sélectionnés par zone (tous les modes), sinon le point sélectionné (mode ajout) |
 | Ctrl + glisser | sélectionne les points dans le rectangle (Ctrl+Maj : ajout) |
-| Tab / Maj+Tab | point suivant / précédent |
+| Tab / Maj+Tab | mode ajout : point suivant / précédent ; autres modes (et dans l'arborescence) : courbe à compléter suivante / précédente |
 | Ctrl+Z / Ctrl+Y | annuler / refaire : points (ajout, déplacement, suppression, extraction, table), calibration, coups de pinceau, courbes et graphiques |
 
 Le point sélectionné (cerclé) est le dernier placé ou cliqué, ou la ligne choisie dans la
@@ -131,7 +131,10 @@ une fois par graphique** : propriétés du graphique, groupe **Paramètres**, bo
 Les courbes sont nommées partout (arborescence, légende de l'aperçu, comparateur, CSV)
 par leur nom suivi des valeurs des paramètres variables : « Courbe 1 · VGS = 10 V ». Ce
 que le nom dit déjà n'est pas répété ; une valeur manquante s'affiche « VGS = ? », en
-orange dans l'arborescence. La condition passe en infobulle. Un graphique sans paramètre
+orange dans l'arborescence. **Tab** (dans l'arborescence, ou sur l'image hors ajout de
+points et calibration) passe à la courbe à compléter suivante, Maj+Tab à la précédente,
+dans l'ordre de l'arborescence (aussi : Numérisation > Courbe à compléter suivante) ; la
+barre d'état dit ce qui manque. La condition passe en infobulle. Un graphique sans paramètre
 déclaré garde l'affichage « nom (condition) ».
 
 Ces paramètres servent aux fonctions tabulées, à `curve()`, au résumé **Variables** et à
