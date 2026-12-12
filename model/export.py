@@ -5,7 +5,8 @@ Sorties des courbes numérisées :
     common_grid         toutes les courbes sur les mêmes X (tableau 2D, tables PLECS)
     lut_formula         table de correspondance du paquet formules : interp(x; x1; y1; ...)
     component_dict      fiche du composant sans images (« ParamDigitizer component v1 »),
-                        lue par le logiciel de dimensionnement
+                        lue par le logiciel de dimensionnement ; fonctions tabulées
+                        (« ParamDigitizer table v1 ») dans la fiche écrite
 """
 import json
 import os
@@ -75,8 +76,27 @@ def lut_formula(graph, dataset, variable: str = "x", function: str = "interp") -
     return lut.format_call(function, variable, [tuple(row) for row in data])
 
 
-def component_dict(component) -> dict:
-    """Fiche du composant pour le logiciel de dimensionnement : valeurs physiques seules."""
+def table_dicts(component) -> tuple:
+    """
+    ([table.to_dict()], [erreurs]) des fonctions tabulées du composant, reconstruites
+    depuis leurs courbes (model.tables.TableDef).
+    """
+    from .tables import TableError              # tables -> compare -> export
+    out, errors = [], []
+    for definition in getattr(component, "tables", []):
+        try:
+            out.append(definition.build(component).to_dict())
+        except TableError as error:
+            errors.append(f"fonction {definition.name} : {error}")
+    return out, errors
+
+
+def component_dict(component, tables: bool = False) -> dict:
+    """
+    Fiche du composant pour le logiciel de dimensionnement : valeurs physiques seules.
+    tables : fonctions tabulées ajoutées (« tables », fiche écrite ; pas pour les lectures
+    de courbes, qui les reconstruiraient pour rien).
+    """
     graphs = []
     for graph in component.graphs:
         if graph.calibration is None:
@@ -95,14 +115,18 @@ def component_dict(component) -> dict:
         graphs.append({"name": graph.name,
                        "group": groups.group_of(graph), "kind": groups.kind_of(graph),
                        "parameters": [p.to_dict() for p in graph.parameters],
+                       "declared": parameters.is_declared(graph),
                        "x": {"quantity": graph.x_axis.quantity, "unit": graph.x_axis.unit,
                              "log": graph.calibration.log_x},
                        "y": {"quantity": graph.y_axis.quantity, "unit": graph.y_axis.unit,
                              "log": graph.calibration.log_y},
                        "curves": curves})
-    return {"format": COMPONENT_FORMAT, "name": component.name,
-            "manufacturer": component.manufacturer, "part_number": component.part_number,
-            "category": component.category, "notes": component.notes, "graphs": graphs}
+    out = {"format": COMPONENT_FORMAT, "name": component.name,
+           "manufacturer": component.manufacturer, "part_number": component.part_number,
+           "category": component.category, "notes": component.notes, "graphs": graphs}
+    if tables:
+        out["tables"] = table_dicts(component)[0]
+    return out
 
 
 def write_text(path, text: str) -> None:
@@ -113,4 +137,5 @@ def write_text(path, text: str) -> None:
 
 
 def write_component(component, path) -> None:
-    write_text(path, json.dumps(component_dict(component), ensure_ascii=False, indent=1))
+    write_text(path, json.dumps(component_dict(component, tables=True), ensure_ascii=False,
+                                indent=1))

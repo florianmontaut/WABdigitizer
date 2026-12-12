@@ -195,3 +195,112 @@ def test_reglages_enregistres_dans_le_projet(tmp_path):
     assert loaded.graphs[2].plecs_role == "conduction"
     assert loaded.graphs[0].parameters == component.graphs[0].parameters
     assert loaded.graphs[0].datasets[0].values["vce"] == 650.0
+
+
+# ---------------------------------------------------------------- étape 4 : fonctions et lois
+def test_conduction_depuis_une_fonction_tabulee():
+    """VDS(ID; VGS; Tj) (sortie échangée), VGS imposé : table PLECS v[T][i]."""
+    from model import tables
+    from test_tables import mosfet
+    component = mosfet()
+    component.tables = [tables.TableDef("F2", ["Sortie 25", "Sortie 175"], swap=True)]
+    component.plecs = PlecsSettings(current_axis="0 30 60", sources={"conduction": "F2"},
+                                    origin=False)
+    with pytest.raises(PlecsError, match="VGS n'est pas un axe PLECS"):
+        plecs.build(component)
+    component.plecs.imposed = "VGS = 18 V"
+    text, warnings = plecs.build(component)
+    table = plecs.read_tables(text)["ConductionLoss"]
+    assert table["temperature"] == [25, 175] and table["current"] == [0, 30, 60]
+    # 18 V : 9 A/V à 25 °C, 6 A/V à 175 °C
+    assert np.allclose(table["values"], [[0, 30 / 9, 60 / 9], [0, 5, 10]], atol=1e-6)
+    # valeur entre deux courbes : VDS interpolé entre 12 V (30/6) et 18 V (30/9)
+    component.plecs.imposed = "VGS = 15 V"
+    table = plecs.read_tables(plecs.build(component)[0])["ConductionLoss"]
+    assert np.allclose(table["values"][0], [0, (5 + 30 / 9) / 2, (10 + 60 / 9) / 2], atol=1e-6)
+
+
+def rg_component():
+    """Eon(ID) à 125 / 150 °C (RG = 2,5 Ω, VDS = 600 V) et Eon(RG) aux mêmes Tj."""
+    from model import tables
+    from model.parameters import Parameter
+    component = reference_component()
+    component.graphs = component.graphs[:1]
+    eon = component.graphs[0]
+    eon.parameters = [Parameter("Tj", "°C"), Parameter("RG", "Ω", 2.5),
+                      Parameter("VDS", "V", 600.0)]
+    eon.datasets[0].condition = ""
+    eon.datasets[0].values = {"tj": 125.0}
+    hot = eon.add_dataset()
+    hot.set_data(np.column_stack((CURRENT, np.array(EON) * 1.2)), eon.calibration)
+    hot.values = {"tj": 150.0}
+    graph = component.add_graph(np.full((10, 10, 3), 255, np.uint8), "Eon(RG)")
+    graph.set_calibration(calibration(x_max=20.0))
+    graph.x_axis, graph.y_axis = document.Axis("RG", "Ω"), document.Axis("Eon", "mJ")
+    graph.parameters = [Parameter("Tj", "°C")]
+    graph.datasets.clear()
+    rg = np.array([1.0, 2.5, 5.0, 10.0, 20.0])
+    for tj, (a, b) in ((125.0, (1.0, 0.2)), (150.0, (1.2, 0.3))):
+        dataset = graph.add_dataset()
+        dataset.set_data(np.column_stack((rg, a + b * rg)), graph.calibration)
+        dataset.values = {"tj": tj}
+    component.tables = [tables.TableDef("ERG", ["Eon(RG)"], count=5)]
+    component.plecs = PlecsSettings(current_points=8, rg_tables={"turn_on": "ERG"})
+    return component
+
+
+def test_loi_en_rg():
+    component = rg_component()
+    text, _ = plecs.build(component)
+    read = plecs.read_tables(text)
+    assert read["TurnOnLoss"]["formula"] == "E*lookup('Rgon_table', Rgon, T)"
+    assert read["TurnOnLoss"]["method"] == "Table and formula"
+    assert read["variables"]["Rgon"]["DefaultValue"] == "2.5"
+    assert (read["variables"]["Rgon"]["MinValue"], read["variables"]["Rgon"]["MaxValue"]) \
+        == ("1", "20")
+    custom = read["custom"]["Rgon_table"]
+    assert custom["y"] == [25, 125, 150, 250]              # bornes tenues : lignes répétées
+    assert custom["x"] == [1, 5.75, 10.5, 15.25, 20]
+    expected_125 = (1.0 + 0.2 * np.array(custom["x"])) / (1.0 + 0.2 * 2.5)
+    assert np.allclose(custom["values"][1], expected_125, atol=1e-5)
+    assert np.allclose(custom["values"][0], custom["values"][1])
+    assert np.allclose(custom["values"][-1], custom["values"][2])
+    # Rg de test absente : erreur ; saisie : prise telle quelle
+    component.graphs[0].parameters[1].value = None
+    component.graphs[0].datasets[0].values["rg"] = 2.5        # variable : lue quand même
+    assert plecs.rg_test_value(component, "turn_on", component.plecs) == 2.5
+    component.graphs[0].parameters.pop(1)
+    with pytest.raises(PlecsError, match="résistance de grille de test inconnue"):
+        plecs.build(component)
+    component.plecs.rg_test = "5"
+    read = plecs.read_tables(plecs.build(component)[0])
+    assert read["variables"]["Rgon"]["DefaultValue"] == "5"
+    # diode : Err -> Rgrec
+    component.category = "Diode"
+    component.graphs[0].plecs_role = "turn_off"
+    component.plecs.rg_tables = {"turn_off": "ERG"}
+    read = plecs.read_tables(plecs.build(component)[0])
+    assert read["TurnOffLoss"]["formula"] == "E*lookup('Rgrec_table', Rgrec, T)"
+
+
+def test_loi_en_tension_et_securite():
+    component = reference_component()
+    component.plecs.kv = "1,3"
+    read = plecs.read_tables(plecs.build(component)[0])
+    on = read["TurnOnLoss"]
+    assert on["formula"] == "E*(max(v,0)/600)^1.3*Csecu"
+    assert on["voltage"] == [0, 600]
+    assert np.allclose(on["values"][0][0], on["values"][0][1])   # constante en tension
+    assert read["ConductionLoss"]["formula"] == "v*Csecu"          # pas de Kv
+    component.plecs.kv = "-1"
+    with pytest.raises(PlecsError, match="positif"):
+        plecs.build(component)
+
+
+def test_reglages_etape_4_enregistres(tmp_path):
+    component = rg_component()
+    component.plecs.imposed, component.plecs.kv = "VGS = 18 V", "1.2"
+    path = tmp_path / "p.pdig.json"
+    document.save(component, path)
+    loaded = document.load(path)
+    assert loaded.plecs == component.plecs

@@ -112,8 +112,11 @@ def characteristic_label(key) -> str:
 
 
 # ================================================================ lecture
-def sheet_of(path) -> dict:
-    """Fiche composant (forme de export.component_dict) d'une fiche ou d'un projet."""
+def sheet_of(path, tables: bool = False) -> dict:
+    """
+    Fiche composant (forme de export.component_dict) d'une fiche ou d'un projet ; tables :
+    fonctions tabulées d'un projet reconstruites (une fiche les contient déjà).
+    """
     path = pathlib.Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -124,7 +127,7 @@ def sheet_of(path) -> dict:
     if data.get("format") == export.COMPONENT_FORMAT:
         return data
     if data.get("format") == document.PROJECT_FORMAT:
-        return export.component_dict(document.Component.from_dict(data))
+        return export.component_dict(document.Component.from_dict(data), tables)
     raise CompareError(f"{path.name} : ni fiche ni projet ParamDigitizer")
 
 
@@ -156,7 +159,7 @@ def curves_of(sheet: dict, source: str) -> list:
                                               for p in curve.get("parameters", [])
                                               if p.get("value") is not None),
                              tags=_tags(variable, curve.get("parameters", [])),
-                             declared=bool(graph.get("parameters"))))
+                             declared=bool(graph.get("declared", graph.get("parameters")))))
     return out
 
 

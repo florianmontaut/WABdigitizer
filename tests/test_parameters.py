@@ -33,7 +33,9 @@ def test_declares_avant_le_texte():
     found = parameters.of(graph, dataset)
     assert found["vgs"] == ("VGS = 10 V", 10.0)
     assert found["tj"] == ("Tj = 25 °C", 25.0)
-    assert found["ic"][1] == pytest.approx(0.1)            # non déclaré : lu dans le texte
+    assert "ic" not in found                    # graphique déclaré : le texte n'est plus lu
+    legacy = parameters.of(document.Graph("h"), dataset)       # jamais déclaré : texte
+    assert legacy["ic"][1] == pytest.approx(0.1) and legacy["vgs"][1] == 8.0
     assert parameters.declared(graph, document.Dataset("c")) == [("Tj", "°C", 25.0)]
 
 
@@ -50,6 +52,20 @@ def test_deduire_des_courbes():
     assert infer(graph) == []                                  # déjà déclarés
     assert not problems(graph)
     assert groups.summary(graph).endswith("ID : 500, 1000 mA · VGS : 8, 10 V · Tj = 25 °C")
+
+
+def test_plage_et_declaration_retiree():
+    """« VGS = -5 to 18 V » n'est pas une valeur ; un paramètre retiré ne revient pas."""
+    graph = document.Graph("g")
+    graph.datasets.append(document.Dataset("Eon", condition="ID = 15 A, VGS = -5 to 18 V, "
+                                                            "VDD = 400 V, Tj = −5 … 25 °C, "
+                                                            "RG = 8.2 \u2126"))
+    assert [(p.symbol, p.unit) for p in infer(graph)] == [("ID", "A"), ("VDD", "V"),
+                                                          ("RG", "Ω")]
+    assert "vgs" not in parameters.of(graph, graph.datasets[0])
+    graph.parameters.clear()                    # tout retiré : rien n'est relu du texte
+    assert parameters.of(graph, graph.datasets[0]) == {}
+    assert groups.summary(graph) == groups.graph_title(graph)
 
 
 def test_problemes_signales():
@@ -121,3 +137,23 @@ def test_libelles_des_courbes():
     curves = compare.curves_of(export.component_dict(component), "essai")
     assert [c.short_label for c in curves[:2]] == ["Courbe 12 · V_GS = ?", "Courbe 18 · V_GS = 18 V"]
     assert curves[1].label == "IMLT — Courbe 18 · V_GS = 18 V"
+
+
+def test_valeurs_lues_dans_les_noms():
+    """Réseau « -2 V », « -4 V », « VGS= -6 V » : VGS seule variable en V -> valeurs."""
+    from model.parameters import bare_values, fill_from_names
+    graph = document.Graph("g")
+    for name, condition in (("0 V", "Tj = 25 °C"), ("-2 V", "-2 V, Tj = 25 °C"),
+                            ("−4 V", "Tj = 25 °C"), ("VGS= -6 V", "Tj = 25 °C"),
+                            ("Courbe 5", "Tj = 25 °C")):
+        graph.datasets.append(document.Dataset(name, condition=condition))
+    infer(graph)
+    assert [(p.symbol, p.value) for p in graph.parameters] == [("Tj", 25.0), ("VGS", None)]
+    assert [d.values.get("vgs") for d in graph.datasets] == [0.0, -2.0, -4.0, -6.0, None]
+    # valeur saisie gardée ; deux variables de même dimension : ambigu, rien
+    graph.datasets[1].values["vgs"] = -2.5
+    graph.datasets[4].name = "8 V"
+    graph.parameters.append(Parameter("VDS", "V"))
+    assert fill_from_names(graph) == 0 and graph.datasets[1].values["vgs"] == -2.5
+    assert [v for v, _ in bare_values("ID = 3 A, 25 °C, 2 kV, VGS = -5 to 18 V")] \
+        == [25.0, 2000.0]

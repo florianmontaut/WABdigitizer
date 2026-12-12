@@ -85,6 +85,10 @@ class TablesController(QtCore.QObject):
         host = self.host()
         if host is not None:
             host.set_dirty()
+            host.fill_properties()             # listes de fonctions de l'export PLECS
+            # table([...]) des calculs entre signaux : fonctions relues
+            if host.signals is not None and host.signals.view.isVisible():
+                host.signals.reload()
 
     def reload(self, *_):
         """Relit le composant, reconstruit toutes les fonctions et redessine."""
@@ -361,7 +365,8 @@ class TablesController(QtCore.QObject):
             return
         counts = ", ".join(f"{n} {name}" for name, n in built.counts().items() if n)
         lines = [f"<b>{built.summary()}</b>", f"{built.values.size} cases : {counts}",
-                 f"{len(built.sources)} courbe(s) source(s)"]
+                 f"{len(built.sources)} courbe(s) source(s)",
+                 f"Dans les formules (calculs entre signaux) : <code>{built.usage()}</code>"]
         lines += [f"⚠ {w}" for w in built.warnings]
         label.setText("<br>".join(lines))
 

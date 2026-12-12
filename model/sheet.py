@@ -105,6 +105,7 @@ def component_from_sheet(sheet: dict, source: str = "") -> tuple:
         graph.calibration = calibration
         graph.kind, graph.group = data.get("kind", ""), data.get("group", "")
         graph.parameters = [Parameter.from_dict(p) for p in data.get("parameters", [])]
+        graph.declared = bool(data.get("declared", graph.parameters))
         variable = {p.key: p for p in graph.parameters if not p.fixed}
         for c, (curve, x, y) in enumerate(curves):
             dataset = document.Dataset(name=curve.get("name", "") or f"Courbe {c + 1}",

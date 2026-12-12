@@ -25,7 +25,9 @@ from model.calibration import (AxisCalibration, CalibrationError, orthogonal_poi
 from model.library import LibraryError
 from model.parameters import Parameter, infer as infer_parameters, problems as parameter_problems
 from model.parameters import incomplete as incomplete_curve, label_of as curve_label
+from model.parameters import fill_from_names
 from model.plecs import PlecsError
+from model import foster, plecs
 from controller.commands import (CalibrationCommand, InsertCommand, MaskCommand,
                                  PointsCommand, points_state, same_points)
 from controller.compare_controller import CompareController
@@ -2022,6 +2024,59 @@ class MainController(QtCore.QObject):
         self.change_points("Ajuster le modèle", lambda d: setattr(d, "fit", result),
                            self.selected_point)
 
+    def fit_foster(self, terms: int | None = None):
+        """
+        Modèle de Foster ajusté sur la Zth à impulsion unique (graphique choisi s'il est
+        une Zth, sinon le premier) : lignes « R tau » de l'export PLECS, modèle tracé sur
+        la courbe (commande de la pile). Rend le FosterFit, ou None.
+        """
+        if not self._editable():
+            return None
+        group = self.view.params["component"].child("Export PLECS")
+        terms = terms or group["Termes de Foster"]
+        graphs = [g for g in self.component.graphs
+                  if g.calibrated and groups.kind_of(g) == "zth"]
+        if self.graph in graphs:
+            graphs.remove(self.graph)
+            graphs.insert(0, self.graph)
+        if not graphs:
+            self.view.error("Modèle de Foster", "Aucun graphique d'impédance thermique "
+                            "calibré (type « Impédance thermique »)")
+            return None
+        graph = graphs[0]
+        try:
+            dataset = foster.single_pulse(graph)
+            t_scale = plecs._unit_scale(graph.x_axis.unit, "s", f"« {graph.name} », axe X")
+            z_scale = plecs._unit_scale(graph.y_axis.unit, "K/W", f"« {graph.name} », axe Y")
+            data = dataset.data(graph.calibration)
+            result = foster.fit(data[:, 0] * t_scale, data[:, 1] * z_scale, terms)
+        except (foster.FosterError, PlecsError) as error:
+            self.view.error("Modèle de Foster", str(error))
+            return None
+        self.component.plecs.foster = result.text()
+        self._loading = True
+        group["Modèle thermique Foster"] = result.text()
+        self._loading = False
+        self.set_dirty()
+        # modèle tracé sur la courbe, dans les unités des axes
+        n = len(result.r)
+        values = {**{f"R{k + 1}": float(r / z_scale) for k, r in enumerate(result.r)},
+                  **{f"tau{k + 1}": float(tau / t_scale) for k, tau in enumerate(result.tau)}}
+        z = data[:, 1]
+        model = fit.FitResult(foster.formula(n), values, result.rmse / z_scale,
+                              result.max_relative_error,
+                              float(1 - np.nansum((result(data[:, 0] * t_scale) / z_scale - z) ** 2)
+                                    / np.nansum((z - np.nanmean(z)) ** 2)),
+                              relative=True)
+        g = self.component.graphs.index(graph)
+        self.select(g, graph.datasets.index(dataset))
+        self.change_points("Modèle de Foster", lambda d: setattr(d, "fit", model),
+                           self.selected_point)
+        self.view.message(f"Foster sur « {dataset.name} » : {n} terme(s), Rth = "
+                          f"{result.rth:.4g} K/W, écart max {100 * result.max_relative_error:.1f} %",
+                          8000)
+        return result
+
     def model_pixels(self, graph, dataset):
         """Courbe du modèle ajusté, en pixels, sur la plage des points."""
         if dataset.fit is None or not graph.calibrated or len(dataset) < 2:
@@ -2044,6 +2099,9 @@ class MainController(QtCore.QObject):
         c.name, c.manufacturer = param["Nom"], param["Fabricant"]
         c.part_number, c.category, c.notes = param["Référence"], param["Catégorie"], param["Notes"]
         for child, change, _ in changes:
+            if change == "activated" and child.name() == "Ajuster Foster sur la Zth":
+                self.fit_foster()
+                return
             if change == "activated" and child.name() == "Exporter pour PLECS":
                 self.export_plecs()
                 return
@@ -2053,6 +2111,16 @@ class MainController(QtCore.QObject):
         settings_.origin, settings_.zero_voltage = group["Point (0, 0)"], group["Ligne 0 V"]
         settings_.safety_factor = group["Facteur de sécurité Csecu"]
         settings_.foster = group["Modèle thermique Foster"]
+        sources, laws = group.child("Sources"), group.child("Loi en Rg")
+        settings_.sources = {role: sources[f"Source {label}"] or ""
+                             for role, label in properties.PLECS_SOURCES.items()
+                             if sources[f"Source {label}"]}
+        settings_.imposed = sources["Paramètres imposés"]
+        settings_.rg_tables = {role: laws[f"E(RG) {label}"] or ""
+                               for role, label in properties.PLECS_RG.items()
+                               if laws[f"E(RG) {label}"]}
+        settings_.rg_test = laws["Rg de test (Ω)"]
+        settings_.kv = group["Exposant Kv (tension)"]
         self.set_dirty()
 
     def _graph_changed(self, param, changes):
@@ -2351,6 +2419,7 @@ class MainController(QtCore.QObject):
         group["Axe de courant (A)"], group["Intervalles (axe auto)"] = s.current_axis, s.current_points
         group["Point (0, 0)"], group["Ligne 0 V"] = s.origin, s.zero_voltage
         group["Facteur de sécurité Csecu"], group["Modèle thermique Foster"] = s.safety_factor, s.foster
+        self._fill_plecs_functions(group, s)
         graph, p = self.graph, self.view.params["graph"]
         p.setOpts(visible=graph is not None)
         if graph is not None:
@@ -2456,11 +2525,18 @@ class MainController(QtCore.QObject):
         """« Déduire des courbes » : paramètres écrits dans les conditions et les noms."""
         if self.graph is None or not self._editable():
             return
+        before = sum(len(d.values) for d in self.graph.datasets)
         added = infer_parameters(self.graph)
         self._parameters_changed(rebuild=True, quiet=True)
-        self.view.message(f"{len(added)} paramètre(s) déclaré(s) : "
-                          + ", ".join(p.heading() for p in added) if added
-                          else "Aucun nouveau paramètre dans les conditions et les noms", 5000)
+        filled = sum(len(d.values) for d in self.graph.datasets) - before
+        parts = []
+        if added:
+            parts.append(f"{len(added)} paramètre(s) déclaré(s) : "
+                         + ", ".join(p.heading() for p in added))
+        if filled:
+            parts.append(f"{filled} valeur(s) de courbe remplie(s)")
+        self.view.message(" ; ".join(parts) or "Rien de nouveau dans les conditions et les "
+                          "noms des courbes", 5000)
 
     def set_graph_parameter(self, index: int, symbol=None, unit=None, value=None):
         """Saisie d'un paramètre déclaré (pour les tests) : comme dans l'arbre."""
@@ -2493,6 +2569,8 @@ class MainController(QtCore.QObject):
 
     def _parameters_changed(self, rebuild=False, quiet=False):
         """Déclaration changée : sous-groupes (rebuild), lignes de la courbe, résumé."""
+        self.graph.declared = True              # seule la déclaration compte désormais
+        filled = fill_from_names(self.graph)    # « -2 V » : valeur du paramètre variable
         self._loading = True
         if rebuild:
             self._fill_graph_parameters()
@@ -2506,6 +2584,26 @@ class MainController(QtCore.QObject):
         problems = parameter_problems(self.graph)
         if problems and not quiet:
             self.view.message("Paramètres : " + " ; ".join(problems[:2]), 6000)
+        elif filled and not quiet:
+            self.view.message(f"{filled} valeur(s) lue(s) dans les noms des courbes", 5000)
+
+    def _fill_plecs_functions(self, group, s):
+        """Listes des fonctions tabulées (sources, loi en Rg) et valeurs enregistrées."""
+        names = [d.name for d in self.component.tables]
+        sources, laws = group.child("Sources"), group.child("Loi en Rg")
+        for role, label in properties.PLECS_SOURCES.items():
+            wanted = s.sources.get(role, "")
+            item = sources.child(f"Source {label}")
+            item.setLimits({"Graphiques": "", **{n: n for n in names + [wanted] if n}})
+            item.setValue(wanted)
+        sources["Paramètres imposés"] = s.imposed
+        for role, label in properties.PLECS_RG.items():
+            wanted = s.rg_tables.get(role, "")
+            item = laws.child(f"E(RG) {label}")
+            item.setLimits({"Aucune": "", **{n: n for n in names + [wanted] if n}})
+            item.setValue(wanted)
+        laws["Rg de test (Ω)"] = s.rg_test
+        group["Exposant Kv (tension)"] = s.kv
 
     def fill_extraction(self):
         self._loading = True

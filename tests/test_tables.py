@@ -235,3 +235,62 @@ def test_prolongement_points_confondus_en_x():
                              False, False, "linear")
     assert out[0] == pytest.approx(-2.0)       # pente (2 - 0) / (2 - 1) depuis (1, 0)
     assert out[1] == pytest.approx(8.0)        # pente (5 - 2) / (3 - 2) depuis (3, 5)
+
+
+# ---------------------------------------------------------------- table() dans les formules
+def _formula(formula, component=None, folder=None, **signals_):
+    from model import signals
+    t = np.linspace(0, 1e-6, 5)
+    signals_.setdefault("S", (np.zeros(5), "V"))          # base de temps
+    available = {name: signals.Signal(name, t, np.asarray(y, float), unit)
+                 for name, (y, unit) in signals_.items()}
+    tables_ = signals.CurveTables(component, folder)
+    return signals.evaluate(signals.ComputedCurve("M1", formula), available, tables_)
+
+
+def _with_function():
+    component = mosfet()
+    component.tables = [tables.TableDef("F1", ["Sortie 25", "Sortie 175"])]
+    return component
+
+
+def test_table_dans_une_formule():
+    vds = [0.0, 1.0, 2.0, 3.0, 4.0]
+    component = _with_function()
+    result = _formula("table([F1]; [VDS]; VGS; 15; Tj; 100)", component, VDS=(vds, "V"))
+    assert result.ok, result.error
+    assert result.unit == "A"
+    assert tables.TableDef("F1", ["Sortie 25", "Sortie 175"]).build(component).usage()         == "table([F1]; VDS; VGS; …; Tj; …)"
+    assert np.allclose(result.y, 6.25 * np.array(vds))      # (7,5 + 5) / 2 A/V
+    # paramètres en signaux, ordre libre, unités converties (mV -> V), référence
+    result = _formula("table([IMLT:F1]; [VDS]; T_j; [Tj]; Vgs; [Vg])", component,
+                      VDS=(np.array(vds) * 1000, "mV"), Tj=([25] * 5, "°C"),
+                      Vg=([12, 12, 18, 18, 18], "V"))
+    assert result.ok, result.error
+    assert np.allclose(result.y, [0, 6, 18, 27, 36])
+    # nombre seul en SI : VGS = 0,015 kV n'existe pas, 15 V oui
+    assert _formula("table([F1]; 2; VGS; 15; Tj; 25)", component).value == pytest.approx(15)
+
+
+@pytest.mark.parametrize("formula, message", [
+    ("table([F1]; 2; VGS; 15)", "valeur de Tj manquante"),
+    ("table([F1]; 2; VGS; 15; Tj; 25; RG; 5)", "RG n'est pas une variable"),
+    ("table([F1]; 2; VGS; 15; Tj)", "par paires"),
+    ("table([F9]; 2; VGS; 15; Tj; 25)", "fonction tabulée inconnue : [F9] (fonctions : [F1]"),
+])
+def test_table_erreurs(formula, message):
+    result = _formula(formula, _with_function())
+    assert message in result.error
+
+
+def test_table_dans_la_fiche_et_la_librairie(tmp_path):
+    from model import export, library
+    component = _with_function()
+    sheet = export.component_dict(component, tables=True)
+    assert [t["name"] for t in sheet["tables"]] == ["F1"]
+    assert "tables" not in export.component_dict(component)
+    component.tables.append(tables.TableDef("F2", ["Inconnu"]))
+    _, warnings = library.publish(component, tmp_path)
+    assert any("fonction F2" in w for w in warnings)
+    result = _formula("table([IMLT:F1]; 2; VGS; 15; Tj; 25)", None, tmp_path)
+    assert result.value == pytest.approx(15)

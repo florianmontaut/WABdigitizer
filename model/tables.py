@@ -100,6 +100,11 @@ class Table:
         parts += list(self.fixed.values())
         return " · ".join(parts)
 
+    def usage(self, name: str | None = None) -> str:
+        """« table([F1]; VDS; VGS; …; Tj; …) » : appel dans une formule (model.signals)."""
+        return (f"table([{name or self.name}]; {self.axes[0].symbol}"
+                + "".join(f"; {a.symbol}; …" for a in self.axes[1:]) + ")")
+
     def counts(self) -> dict:
         """Nombre de cases par origine."""
         return {name: int(np.sum(self.origin == code)) for code, name in ORIGINS.items()}

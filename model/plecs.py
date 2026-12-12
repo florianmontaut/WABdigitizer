@@ -18,12 +18,25 @@ signalé). Options :
     zero_voltage   ajoute une tension 0 V d'énergie nulle (PLECS interpole alors
                    l'énergie proportionnellement à la tension)
     safety_factor  variable Csecu et formules E*Csecu / v*Csecu (« Table and formula »)
+
+Sources : pour chaque rôle, les graphiques qui l'ont, ou une fonction tabulée
+(model.tables, PlecsSettings.sources) ; ses variables qui ne sont pas des axes PLECS
+(VGS...) prennent les valeurs imposées (PlecsSettings.imposed, « VGS = 18 V »).
+
+Lois écrites dans la formule (« Table and formula ») :
+    Rg         E*lookup('Rgon_table', Rgon, T) : table personnalisée (Table2D) du rapport
+               E(Rg)/E(Rg de test) tiré d'une fonction E(RG; Tj), variable Rgon / Rgoff
+               (Rgrec pour l'Err d'une diode), valeur par défaut = Rg de test, bornes =
+               plage de la table ; lignes de température répétées aux bornes (PLECS
+               extrapole linéairement : rapport tenu constant hors des températures).
+    tension    E*(max(v,0)/Vref)^Kv quand la table n'a qu'une tension (sans ligne 0 V).
+PLECS interpole et extrapole linéairement (tables et lookup).
 Les valeurs sont écrites dans l'unité de l'axe Y (mJ...) avec l'attribut scale vers le SI,
 le courant est converti en ampères.
 """
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from formules import lut, units
@@ -47,6 +60,12 @@ ELEMENTS = {
 CLASSES = {"IGBT": "IGBT", "MOSFET": "MOSFET", "JFET": "MOSFET", "Diode": "Diode",
            "Thyristor": "Thyristor"}
 SAFETY_VARIABLE = "Csecu"
+# variable de la résistance de grille dans la formule, par rôle (diode : Err -> Rgrec)
+RG_VARIABLES = {"turn_on": ("Rgon", "Turn-on gate resistance [Ohm]"),
+                "turn_off": ("Rgoff", "Turn-off gate resistance [Ohm]")}
+RG_RECOVERY = ("Rgrec", "Turn-on gate resistance of the switch that imposes di/dt during "
+                        "diode recovery [Ohm]")
+TEMPERATURE_HOLD = 100.0          # °C : lignes répétées au-delà des températures d'une loi
 EXTRAPOLATION_WARNING = 0.05      # prolongement signalé au-delà de 5 % de la plage relevée
 
 _NUMBER = r"(-?\d+(?:[.,]\d+)?)"
@@ -68,9 +87,16 @@ class PlecsSettings:
     zero_voltage: bool = True
     safety_factor: bool = False
     foster: str = ""                # lignes « R tau » (K/W, s), collées depuis Excel
+    sources: dict = field(default_factory=dict)     # rôle -> fonction tabulée ("" : graphiques)
+    imposed: str = ""               # « VGS = 18 V » : variables des fonctions hors axes PLECS
+    rg_tables: dict = field(default_factory=dict)   # rôle -> fonction E(RG; Tj) ("" : aucune)
+    rg_test: str = ""               # Ω ; vide : lue dans les paramètres (RG = 2,5 Ω)
+    kv: str = ""                    # exposant de la loi en tension ; vide : axe de tension
 
     def to_dict(self) -> dict:
-        return dict(vars(self))
+        out = dict(vars(self))
+        out["sources"], out["rg_tables"] = dict(self.sources), dict(self.rg_tables)
+        return out
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "PlecsSettings":
@@ -98,6 +124,8 @@ def parse_condition(text: str) -> tuple:
 def curve_conditions(graph, dataset) -> tuple:
     """(T, V) de la courbe : paramètres déclarés du graphique, sinon lus dans la condition."""
     from . import parameters
+    if parameters.is_declared(graph):
+        return parameters.temperature(graph, dataset), parameters.voltage(graph, dataset)
     parsed_t, parsed_v = parse_condition(dataset.condition)
     t = parameters.temperature(graph, dataset)
     v = parameters.voltage(graph, dataset)
@@ -171,11 +199,15 @@ def resample(i, y, axis, origin: bool) -> tuple:
 
 
 # ================================================================ courbes d'un rôle
-def collect(component, role: str) -> list:
+def collect(component, role: str, settings: PlecsSettings | None = None) -> list:
     """
-    Courbes des graphiques de ce rôle, en unités SI pour le courant :
+    Courbes des graphiques de ce rôle, ou de la fonction tabulée choisie pour lui
+    (settings.sources), en unités SI pour le courant :
     {name, T, V, i (A), y (unité de l'axe Y), y_scale}.
     """
+    settings = settings or getattr(component, "plecs", None)
+    if settings is not None and settings.sources.get(role):
+        return _collect_function(component, role, settings.sources[role], settings)
     element, _, _, dimension = ELEMENTS[role]
     curves = []
     for graph in component.graphs:
@@ -217,6 +249,217 @@ def collect(component, role: str) -> list:
     return curves
 
 
+# ================================================================ fonctions tabulées
+def _function(component, name: str, what: str):
+    """Table (model.tables) de la fonction nommée du composant ; PlecsError sinon."""
+    from .tables import TableError
+    definition = next((d for d in getattr(component, "tables", []) if d.name == name), None)
+    if definition is None:
+        raise PlecsError(f"{what} : fonction tabulée « {name} » introuvable")
+    try:
+        return definition.build(component)
+    except TableError as error:
+        raise PlecsError(f"{what} : fonction {name} : {error}") from None
+
+
+def imposed_values(settings: PlecsSettings) -> dict:
+    """« VGS = 18 V, Tj = 125 °C » -> {clé: valeur SI}."""
+    from .parameters import text_parameters
+    return {k: v for k, (_, v) in text_parameters(settings.imposed).items()}
+
+
+def _celsius(value: float, unit: str) -> float:
+    return value - 273.15 if unit.strip() == "K" else value
+
+
+def _fixed_value(table, imposed: dict, test):
+    """Valeur (SI) d'un paramètre constant : imposée, sinon notée dans la table."""
+    from .parameters import text_parameters
+    noted = {k: v for k, (_, v) in text_parameters(*table.fixed.values()).items()}
+    for source in (imposed, noted):
+        for key, value in source.items():
+            if test(key):
+                return value
+    return None
+
+
+def _split_axes(table, role: str, imposed: dict, where: str) -> tuple:
+    """
+    Rôle de chaque variable de la table : (indice de l'axe des températures ou None,
+    indice de l'axe des tensions ou None, {indice: valeur imposée dans l'unité de l'axe}).
+    """
+    from .parameters import VOLTAGE_SYMBOL, unit_scale
+    t_axis = v_axis = None
+    fixed = {}
+    for k, axis in enumerate(table.axes[1:], 1):
+        if axis.key in imposed:
+            fixed[k] = imposed[axis.key] / unit_scale(axis.unit)
+        elif axis.key == "tj" and t_axis is None:
+            t_axis = k
+        elif role in ("turn_on", "turn_off") and VOLTAGE_SYMBOL.match(axis.key) \
+                and v_axis is None:
+            v_axis = k
+        else:
+            raise PlecsError(f"{where} : {axis.symbol} n'est pas un axe PLECS ; imposer sa "
+                             f"valeur (« {axis.symbol} = … » dans Paramètres imposés)")
+    return t_axis, v_axis, fixed
+
+
+def _temperatures(table, t_axis, imposed, where) -> list:
+    """[(valeur dans l'unité de l'axe ou None, °C)] : axe Tj, sinon valeur constante."""
+    if t_axis is not None:
+        axis = table.axes[t_axis]
+        return [(float(v), _celsius(float(v), axis.unit)) for v in axis.values]
+    value = _fixed_value(table, imposed, lambda k: k == "tj")
+    if value is None:
+        raise PlecsError(f"{where} : température de jonction inconnue (variable Tj de la "
+                         "fonction, ou « Tj = 125 °C » dans Paramètres imposés)")
+    return [(None, float(value))]
+
+
+def _collect_function(component, role: str, name: str, settings: PlecsSettings) -> list:
+    """Courbes d'un rôle tirées d'une fonction tabulée : une par (Tj, tension)."""
+    from .parameters import VOLTAGE_SYMBOL, unit_scale
+    _, _, _, dimension = ELEMENTS[role]
+    where = f"{ROLES[role]} : fonction {name}"
+    table = _function(component, name, ROLES[role])
+    x_axis = table.axes[0]
+    i_scale = _unit_scale(x_axis.unit, "A", f"{where}, {x_axis.symbol}")
+    y_scale = _unit_scale(table.output.unit, dimension, f"{where}, {table.output.symbol}")
+    imposed = imposed_values(settings)
+    t_axis, v_axis, fixed = _split_axes(table, role, imposed, where)
+    temperatures = _temperatures(table, t_axis, imposed, where)
+    if role == "conduction":
+        voltages = [(None, None)]
+    elif v_axis is not None:
+        axis = table.axes[v_axis]
+        voltages = [(float(v), float(v) * unit_scale(axis.unit)) for v in axis.values]
+    else:
+        value = _fixed_value(table, imposed, lambda k: bool(VOLTAGE_SYMBOL.match(k)))
+        if value is None:
+            raise PlecsError(f"{where} : tension de commutation inconnue (variable VCE, "
+                             "VDS... de la fonction, ou « VDS = 400 V » imposée)")
+        voltages = [(None, float(value))]
+    x = np.asarray(x_axis.values, float)
+    curves = []
+    for t_value, celsius in temperatures:
+        for v_value, volts in voltages:
+            args = [x]
+            for k in range(1, len(table.axes)):
+                args.append(fixed[k] if k in fixed else t_value if k == t_axis else v_value)
+            y = np.asarray(table(*args), float)
+            keep = np.isfinite(y)
+            label = f"{celsius:g} °C" + ("" if volts is None else f", {volts:g} V")
+            if keep.sum() < 2:
+                raise PlecsError(f"{where} : moins de 2 valeurs à {label} (plage de la "
+                                 "fonction, prolongement)")
+            curves.append({"name": f"{where} ({label})", "T": celsius, "V": volts,
+                           "i": x[keep] * i_scale, "y": y[keep], "y_scale": y_scale})
+    return curves
+
+
+# ================================================================ loi en Rg
+def rg_test_value(component, role: str, settings: PlecsSettings) -> float:
+    """Résistance de grille de test (Ω) : saisie, sinon lue (RG = 2,5 Ω) dans les
+    paramètres des graphiques du rôle, ou dans les constantes de la fonction source."""
+    from . import parameters
+    if settings.rg_test.strip():
+        try:
+            return lut.parse_number(settings.rg_test.strip())
+        except ValueError:
+            raise PlecsError(f"Rg de test : « {settings.rg_test} » n'est pas un "
+                             "nombre") from None
+    for graph in component.graphs:
+        if graph.plecs_role != role:
+            continue
+        for dataset in graph.datasets:
+            for key, (_, value) in parameters.of(graph, dataset).items():
+                if key.startswith("rg"):
+                    return value
+    source = settings.sources.get(role)
+    if source:
+        found = _fixed_value(_function(component, source, ROLES[role]), {},
+                             lambda k: k.startswith("rg"))
+        if found is not None:
+            return found
+    raise PlecsError(f"{ROLES[role]} : résistance de grille de test inconnue (« RG = "
+                     "2,5 Ω » dans les paramètres du graphique, ou Rg de test saisie)")
+
+
+def rg_law(component, role: str, settings: PlecsSettings, device: str):
+    """
+    Loi en Rg d'un rôle : None sans fonction choisie, sinon {variable, description,
+    table (nom), rg (Ω), temperatures (°C), ratios [T][rg], test (Ω)} : rapport
+    E(Rg)/E(Rg de test) à chaque température.
+    """
+    name = settings.rg_tables.get(role)
+    if not name:
+        return None
+    where = f"loi en Rg ({ROLES[role]}) : fonction {name}"
+    table = _function(component, name, where)
+    x_axis = table.axes[0]
+    rg_scale = _unit_scale(x_axis.unit, "Ω", f"{where}, {x_axis.symbol}")
+    imposed = imposed_values(settings)
+    t_axis, _, fixed = _split_axes(table, "conduction", imposed, where)
+    temperatures = _temperatures(table, t_axis, imposed, where)
+    test = rg_test_value(component, role, settings)
+    x = np.asarray(x_axis.values, float)
+    rows = []
+    for t_value, celsius in temperatures:
+        def args(at):
+            out = [at]
+            for k in range(1, len(table.axes)):
+                out.append(fixed[k] if k in fixed else t_value)
+            return out
+        y = np.asarray(table(*args(x)), float)
+        reference = float(np.atleast_1d(table(*args(np.array([test / rg_scale]))))[0])
+        if not np.isfinite(reference) or reference <= 0:
+            raise PlecsError(f"{where} : pas de valeur à Rg = {test:g} Ω à {celsius:g} °C "
+                             "(Rg de test hors de la fonction)")
+        rows.append(y / reference)
+    rows = np.array(rows)
+    keep = np.isfinite(rows).all(axis=0)
+    if keep.sum() < 2:
+        raise PlecsError(f"{where} : moins de 2 valeurs de Rg communes à toutes les "
+                         "températures (plage, prolongement)")
+    variable, description = RG_VARIABLES[role]
+    if device == "Diode" and role == "turn_off":
+        variable, description = RG_RECOVERY
+    return {"variable": variable, "description": description,
+            "table": f"{variable}_table", "rg": x[keep] * rg_scale,
+            "temperatures": [c for _, c in temperatures], "ratios": rows[:, keep],
+            "test": test}
+
+
+def _custom_table(parent, law):
+    """<Table2D> du rapport : lignes de température répétées aux bornes (tenu constant)."""
+    temperatures = list(law["temperatures"])
+    ratios = list(law["ratios"])
+    temperatures = ([temperatures[0] - TEMPERATURE_HOLD] + temperatures
+                    + [temperatures[-1] + TEMPERATURE_HOLD])
+    ratios = [ratios[0]] + ratios + [ratios[-1]]
+    node = ET.SubElement(parent, "Table2D")
+    ET.SubElement(node, "Name").text = law["table"]
+    ET.SubElement(node, "XAxis").text = _format(law["rg"])
+    ET.SubElement(node, "YAxis").text = _format(temperatures)
+    values = ET.SubElement(node, "FunctionValues", scale="1")
+    for row in ratios:
+        ET.SubElement(values, "YDimension").text = _format(np.round(row, 6))
+
+
+def _kv(settings: PlecsSettings):
+    text = settings.kv.strip()
+    if not text:
+        return None
+    try:
+        value = lut.parse_number(text)
+    except ValueError:
+        raise PlecsError(f"exposant Kv : « {text} » n'est pas un nombre") from None
+    if value <= 0:
+        raise PlecsError("exposant Kv : doit être positif")
+    return value
+
+
 def _common_scale(curves) -> float:
     """Unité d'écriture : celle de la première courbe ; les autres y sont converties."""
     scale = curves[0]["y_scale"]
@@ -230,18 +473,29 @@ def _format(values) -> str:
 
 
 # ================================================================ construction du XML
-def _loss_element(parent, role, curves, settings, warnings):
+def _loss_element(parent, role, curves, settings, warnings, factors=()):
+    """factors : facteurs de la formule (« lookup('Rgon_table', Rgon, T) »...)."""
     element, values_tag, variable, _ = ELEMENTS[role]
     axis = current_axis(settings, curves)
     scale = _common_scale(curves)
     temperatures = sorted({c["T"] for c in curves})
-    node = ET.SubElement(parent, element)
+    factors = list(factors)
+    kv = _kv(settings) if role != "conduction" else None
+    single = None
+    if kv is not None:
+        known = sorted({c["V"] for c in curves})
+        if len(known) == 1 and known[0] > 0:
+            single = known[0]
+            factors.append(f"(max(v,0)/{lut.format_number(single)})^{lut.format_number(kv)}")
+        else:
+            warnings.append(f"{element} : loi en tension Kv ignorée (la table a plusieurs "
+                            "tensions : PLECS interpole entre elles)")
     if settings.safety_factor:
-        ET.SubElement(node, "ComputationMethod").text = "Table and formula"
-        ET.SubElement(node, "Formula").text = f"{variable}*{SAFETY_VARIABLE}"
-    else:
-        ET.SubElement(node, "ComputationMethod").text = "Table only"
-        ET.SubElement(node, "Formula").text = variable
+        factors.append(SAFETY_VARIABLE)
+    node = ET.SubElement(parent, element)
+    ET.SubElement(node, "ComputationMethod").text = ("Table and formula" if factors
+                                                      else "Table only")
+    ET.SubElement(node, "Formula").text = "*".join([variable] + factors)
     ET.SubElement(node, "CurrentAxis").text = _format(axis)
 
     def row(curve):
@@ -265,7 +519,11 @@ def _loss_element(parent, role, curves, settings, warnings):
         return
 
     voltages = sorted({c["V"] for c in curves})
-    added_zero = settings.zero_voltage and 0.0 not in voltages
+    if single is not None:          # loi Kv : table constante en tension (0 V = Vref)
+        for curve in [c for c in curves if c["V"] == single]:
+            curves.append(dict(curve, V=0.0))
+        voltages = [0.0, single]
+    added_zero = single is None and settings.zero_voltage and 0.0 not in voltages
     if added_zero:
         voltages = [0.0] + voltages
     grid = {}
@@ -315,7 +573,8 @@ def build(component, settings: PlecsSettings | None = None) -> tuple:
     if component.category == "JFET":
         warnings.append("JFET exporté comme MOSFET (PLECS n'a pas de classe JFET)")
     roles = [role for role in ("turn_on", "turn_off", "conduction")
-             if any(g.plecs_role == role for g in component.graphs)]
+             if settings.sources.get(role)
+             or any(g.plecs_role == role for g in component.graphs)]
     if not roles:
         raise PlecsError("aucun graphique n'a de rôle PLECS (conduction, Eon, Eoff / Err)")
 
@@ -325,16 +584,38 @@ def build(component, settings: PlecsSettings | None = None) -> tuple:
     package = ET.SubElement(root, q + "Package", {
         "class": device, "vendor": component.manufacturer,
         "partnumber": component.part_number or component.name})
-    if settings.safety_factor:
-        variable = ET.SubElement(ET.SubElement(package, q + "Variables"), q + "Variable")
-        ET.SubElement(variable, q + "Name").text = SAFETY_VARIABLE
-        ET.SubElement(variable, q + "Description").text = "Losses Security Factor"
+    laws = {role: rg_law(component, role, settings, device)
+            for role in ("turn_on", "turn_off") if role in roles}
+    laws = {role: law for role, law in laws.items() if law is not None}
+    if settings.safety_factor or laws:
+        variables = ET.SubElement(package, q + "Variables")
+        if settings.safety_factor:
+            variable = ET.SubElement(variables, q + "Variable")
+            ET.SubElement(variable, q + "Name").text = SAFETY_VARIABLE
+            ET.SubElement(variable, q + "Description").text = "Losses Security Factor"
+        for law in laws.values():
+            variable = ET.SubElement(variables, q + "Variable")
+            ET.SubElement(variable, q + "Name").text = law["variable"]
+            ET.SubElement(variable, q + "Description").text = law["description"]
+            ET.SubElement(variable, q + "DefaultValue").text = lut.format_number(law["test"])
+            ET.SubElement(variable, q + "MinValue").text = lut.format_number(law["rg"][0])
+            ET.SubElement(variable, q + "MaxValue").text = lut.format_number(law["rg"][-1])
+        if laws:
+            custom = ET.SubElement(package, q + "CustomTables")
+            for law in laws.values():
+                _custom_table(custom, law)
+    for role in [r for r, name in settings.rg_tables.items() if name and r not in roles]:
+        warnings.append(f"loi en Rg ({ROLES[role]}) : pas de table de ce rôle, ignorée")
     data = ET.SubElement(package, q + "SemiconductorData", type=device)
     for role in roles:
-        curves = collect(component, role)
+        curves = collect(component, role, settings)
         if not curves:
             raise PlecsError(f"{ROLES[role]} : aucune courbe d'au moins 2 points")
-        _loss_element(data, role, curves, settings, warnings)
+        factors = []
+        if role in laws:
+            law = laws[role]
+            factors.append(f"lookup('{law['table']}', {law['variable']}, T)")
+        _loss_element(data, role, curves, settings, warnings, factors)
     for missing in ("turn_on", "turn_off", "conduction"):
         if missing not in roles and not (device == "Diode" and missing == "turn_on"):
             warnings.append(f"pas de graphique « {ROLES[missing]} »")
@@ -393,4 +674,15 @@ def read_tables(text: str) -> dict:
                         "scale": float(table.get("scale")), "values": np.array(values)}
     out["foster"] = [(float(e.get("R")), float(e.get("Tau")))
                      for e in root.iter(q + "RTauElement")]
+    out["variables"] = {}
+    for node in root.iter(q + "Variable"):
+        entry = {tag: node.find(q + tag).text for tag in
+                 ("Description", "DefaultValue", "MinValue", "MaxValue")
+                 if node.find(q + tag) is not None}
+        out["variables"][node.find(q + "Name").text] = entry
+    out["custom"] = {}
+    for node in root.iter(q + "Table2D"):
+        out["custom"][node.find(q + "Name").text] = {
+            "x": floats(node.find(q + "XAxis")), "y": floats(node.find(q + "YAxis")),
+            "values": np.array([floats(r) for r in node.iter(q + "YDimension")])}
     return out

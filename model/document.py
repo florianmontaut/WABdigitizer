@@ -29,7 +29,7 @@ import numpy as np
 from .calibration import AxisCalibration
 from .extraction import ExtractionSettings
 from . import signals
-from .parameters import Parameter, VOLTAGE_SYMBOL, PAIR, parameter_key
+from .parameters import Parameter, VOLTAGE_SYMBOL, pairs, parameter_key
 from .fit import FitResult
 from .plecs import PlecsSettings
 
@@ -198,6 +198,7 @@ class Graph:
     kind: str = ""                               # type (datasheet.KINDS) ; vide : d'après les axes
     group: str = ""                              # groupe (groups.GROUPS) ; vide : d'après le type
     parameters: list = field(default_factory=list)   # paramètres déclarés (Parameter)
+    declared: bool = False                       # déclaration touchée (même vide) : seule lue
 
     @property
     def calibrated(self) -> bool:
@@ -234,6 +235,7 @@ class Graph:
                 "extraction": self.extraction.to_dict(), "plecs_role": self.plecs_role,
                 "kind": self.kind, "group": self.group,
                 "parameters": [p.to_dict() for p in self.parameters],
+                "declared": self.declared,
                 "datasets": [d.to_dict(self.calibration) for d in self.datasets],
                 "image": encode_array(self.image)}
 
@@ -254,7 +256,8 @@ class Graph:
                    extraction=ExtractionSettings.from_dict(data.get("extraction")),
                    plecs_role=data.get("plecs_role", ""),
                    kind=data.get("kind", ""), group=data.get("group", ""),
-                   parameters=[Parameter.from_dict(p) for p in data.get("parameters", [])])
+                   parameters=[Parameter.from_dict(p) for p in data.get("parameters", [])],
+                   declared=bool(data.get("declared", False)))
 
 
 def _migrate_conditions(graph: Graph, datasets: list):
@@ -270,7 +273,7 @@ def _migrate_conditions(graph: Graph, datasets: list):
         symbol = default
         if field_ == "voltage":
             for dataset in graph.datasets:
-                named = [s for s, _, _ in PAIR.findall(dataset.condition)
+                named = [s for s, _, _ in pairs(dataset.condition)
                          if VOLTAGE_SYMBOL.match(parameter_key(s))]
                 if named:
                     symbol = named[0]

@@ -6,9 +6,11 @@ une valeur donnée vaut pour toutes ses courbes (« Tj = 25 °C »), sinon le pa
 variable et chaque courbe a sa valeur (Dataset.values, clé = parameter_key).
 
 Un symbole est comparé sans casse ni indices (VGS = V_GS = Vgs ; Tvj = Tj) : deux
-déclarations de même clé sont signalées (`problems`). Les courbes sans valeur déclarée
-gardent la lecture de leur condition et de leur nom (« VGS = 10 V »), ce que propose
-`infer` en déclaration.
+déclarations de même clé sont signalées (`problems`). Un graphique déclaré (un paramètre
+au moins, ou une déclaration touchée : Graph.declared) ne dit que ce qu'il déclare ; un
+graphique jamais déclaré (ancien projet) garde la lecture des conditions et des noms
+(« VGS = 10 V »), ce que propose `infer` en déclaration. Une plage (« VGS = -5 to
+18 V ») n'est pas une valeur.
 """
 import re
 from dataclasses import dataclass
@@ -20,6 +22,12 @@ PAIR = re.compile(r"([A-Za-z][\w()]*)\s*=\s*([-+−]?\d+(?:[.,]\d+)?(?:[eE][-+]?
                   r"([a-zA-Zµ°Ω]*)")
 SYMBOL_ALIASES = {"tvj": "tj", "tvjop": "tj", "tjop": "tj"}
 # tension de commutation (export PLECS) : VCE, VDS, VCC, VDD, VR, VKA, VDC, Vbus
+# « -5 to 18 V », « −5 … 18 V » : plage, pas une valeur
+RANGE_WORDS = {"to", "bis", "à", "until"}
+# « -2 V », « 25 °C » : nombre et unité sans symbole (nom de courbe d'un réseau)
+RANGE = re.compile(r"[-+−]?\d+(?:[.,]\d+)?\s*(?:to|bis|à|until|…|\.\.\.?)\s*"
+                   r"[-+−]?\d+(?:[.,]\d+)?\s*[a-zA-Zµ°Ω]*")
+BARE = re.compile(r"(?<![\w.=])([-+−]?\d+(?:[.,]\d+)?)\s*([a-zA-Zµ°Ω]+)(?!\w)")
 VOLTAGE_SYMBOL = re.compile(r"^v(ce|ds|cc|dd|r|ka|dc|bus)$", re.IGNORECASE)
 
 
@@ -77,6 +85,24 @@ class Parameter:
 
 
 # ================================================================ lecture
+def pairs(text: str) -> list:
+    """[(symbole, nombre, unité)] de « symbole = nombre unité », plages écartées."""
+    out = []
+    text = (text or "").replace("\u2126", "Ω")             # signe ohm -> oméga
+    for match in PAIR.finditer(text):
+        symbol, number, unit = match.groups()
+        rest = text[match.end():].lstrip()
+        if unit.lower() in RANGE_WORDS or rest.startswith(("…", "...", "..")):
+            continue
+        out.append((symbol, number, unit))
+    return out
+
+
+def is_declared(graph) -> bool:
+    """Le graphique dit lui-même ses paramètres (sinon : conditions et noms lus)."""
+    return bool(getattr(graph, "declared", False) or getattr(graph, "parameters", ()))
+
+
 def text_parameters(*texts) -> dict:
     """
     Paramètres écrits dans des textes (condition, nom) : clé -> (texte, valeur SI) ; le
@@ -84,7 +110,7 @@ def text_parameters(*texts) -> dict:
     """
     out = {}
     for text in texts:
-        for symbol, number, unit in PAIR.findall(text or ""):
+        for symbol, number, unit in pairs(text):
             value = float(number.replace("−", "-").replace(",", ".")) * unit_scale(unit)
             text_ = f"{symbol} = {number}" + (f" {unit}" if unit else "")
             out.setdefault(parameter_key(symbol), (text_, value))
@@ -118,8 +144,10 @@ def resolve(declared_, *texts) -> dict:
 
 
 def of(graph, dataset) -> dict:
-    """Paramètres d'une courbe d'un graphique (déclarés, puis condition et nom)."""
-    return resolve(declared(graph, dataset), dataset.condition, dataset.name)
+    """Paramètres d'une courbe : déclarés ; graphique jamais déclaré : condition et nom."""
+    if is_declared(graph):
+        return resolve(declared(graph, dataset))
+    return resolve((), dataset.condition, dataset.name)
 
 
 # ================================================================ contrôles
@@ -159,6 +187,7 @@ def infer(graph, replace: bool = False) -> list:
     paramètres déjà déclarés sont gardés (replace : déclaration refaite). Renvoie les
     paramètres ajoutés.
     """
+    graph.declared = True
     if replace:
         graph.parameters = []
         for dataset in graph.datasets:
@@ -166,7 +195,7 @@ def infer(graph, replace: bool = False) -> list:
     known = {p.key for p in graph.parameters}
     found = {}                                  # clé -> (symbole, unité, {courbe: SI})
     for i, dataset in enumerate(graph.datasets):
-        for symbol, number, unit in PAIR.findall(", ".join((dataset.condition, dataset.name))):
+        for symbol, number, unit in pairs(", ".join((dataset.condition, dataset.name))):
             key = parameter_key(symbol)
             if key in known:
                 continue
@@ -185,7 +214,59 @@ def infer(graph, replace: bool = False) -> list:
                 graph.datasets[i].values[key] = _clean(value / scale)
         graph.parameters.append(parameter)
         added.append(parameter)
+    fill_from_names(graph)
     return added
+
+
+def _dims(unit: str):
+    try:
+        return units.parse_unit(unit).dims if unit.strip() else None
+    except (units.UnitError, ValueError):
+        return None
+
+
+def bare_values(text: str) -> list:
+    """[(valeur SI, dimensions)] des « -2 V » d'un texte, hors « symbole = valeur »."""
+    text = RANGE.sub(" ", (text or "").replace("\u2126", "Ω"))
+    text = PAIR.sub(" ", text)
+    out = []
+    for number, unit in BARE.findall(text):
+        rest_unit = unit.lower()
+        if rest_unit in RANGE_WORDS:
+            continue
+        dims = _dims(unit)
+        if dims is None:
+            continue
+        out.append((float(number.replace("−", "-").replace(",", ".")) * unit_scale(unit), dims))
+    return out
+
+
+def fill_from_names(graph) -> int:
+    """
+    Valeurs manquantes d'un paramètre variable lues dans le nom (puis la condition) des
+    courbes quand il est le seul paramètre variable de sa dimension : « -2 V » -> VGS =
+    -2 V. Une valeur déjà donnée n'est jamais remplacée ; plusieurs nombres de cette
+    dimension dans un texte : ambigu, rien. Renvoie le nombre de valeurs remplies.
+    """
+    variable = [p for p in graph.parameters if not p.fixed and p.key and _dims(p.unit)]
+    count = 0
+    for parameter in variable:
+        dims = _dims(parameter.unit)
+        if sum(_dims(p.unit) == dims for p in variable) > 1:
+            continue
+        scale = unit_scale(parameter.unit)
+        for dataset in graph.datasets:
+            if parameter.key in dataset.values:
+                continue
+            for text in (dataset.name, dataset.condition):
+                found = {round(v, 12) for v, d in bare_values(text) if d == dims}
+                if len(found) == 1:
+                    dataset.values[parameter.key] = _clean(found.pop() / scale)
+                    count += 1
+                    break
+                if found:
+                    break
+    return count
 
 
 def _clean(value: float) -> float:
@@ -251,7 +332,7 @@ def label_of(graph, dataset) -> str:
     Libellé d'une courbe dans l'arborescence, la légende, les exports. Graphique sans
     paramètre déclaré (ancien projet) : « nom (condition) », seule information connue.
     """
-    if not getattr(graph, "parameters", ()):
+    if not is_declared(graph):
         return legacy_label(dataset.name, dataset.condition)
     return curve_label(dataset.name, variable_labels(graph, dataset))
 

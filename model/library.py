@@ -202,6 +202,7 @@ def publish(component, folder, project=True) -> tuple:
         warnings = []
         sheet = directory / f"{stem}{SHEET_SUFFIX}"
         export.write_component(component, sheet)
+        warnings += [f"{e} : non écrite dans la fiche" for e in export.table_dicts(component)[1]]
         project_path = None
         if project:
             project_path = directory / f"{stem}{document.PROJECT_SUFFIX}"

@@ -55,9 +55,31 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   - `plecs.py` : description thermique PLECS (XML « SemiconductorLibrary » 1.1). Rôle
     par graphique (`Graph.plecs_role`), Tj / tension par courbe, réglages dans
     `Component.plecs`. Conduction : i(v) (sortie) échangée en v(i), 3e quadrant en
-    valeurs absolues ; catégorie JFET exportée en MOSFET (avertissement). Référence : `tests/plecs_reference_PMF75-120.xml`, fichier fait à
+    valeurs absolues ; catégorie JFET exportée en MOSFET (avertissement).
+    Étape 4 des fonctions tabulées : `PlecsSettings.sources` (rôle -> fonction,
+    `_collect_function` : axes Tj / tension, autres variables par `imposed`
+    « VGS = 18 V », `_split_axes`), `rg_tables` + `rg_test` (`rg_law` : rapport
+    E(Rg)/E(Rg_test) par température -> `<CustomTables><Table2D>` avec lignes de
+    température répétées à ±`TEMPERATURE_HOLD`, `<Variable>` Rgon / Rgoff / Rgrec avec
+    DefaultValue, MinValue, MaxValue ; formule `E*lookup('Rgon_table', Rgon, T)`), `kv`
+    (`E*(max(v,0)/Vref)^Kv`, table constante en tension). Formule = produit des
+    facteurs (`_loss_element(factors)`). PLECS : interpolation et extrapolation
+    linéaires (tables et lookup) ; variables de formule v, i, T, E + variables déclarées.
+    Exemples de modèles PLECS réels (Infineon, Wolfspeed) : voir la mémoire du projet.
+    `read_tables` relit aussi `variables` et `custom` (Table2D). Référence : `tests/plecs_reference_PMF75-120.xml`, fichier fait à
     la main par l'utilisateur, que `test_plecs.py` reproduit. Les XSD de l'ancien dépôt
     (générés depuis ce seul exemple) ne sont pas fiables : non utilisés.
+  - `foster.py` : modèle de Foster sur une Zth(t) : grille de τ log (`PER_DECADE`,
+    `MARGIN`), R ≥ 0 par `scipy.optimize.nnls` pondéré 1/Zth, grappes de τ consécutifs
+    fondues (log pondéré par R), puis fusion de voisins la moins coûteuse jusqu'à
+    `terms`, termes < 0,1 % de Rth retirés, affinage `least_squares` borné (gardé s'il
+    fait mieux). `FosterFit` (r, tau, `text()` « R\ttau », `rth`), `formula(n)` pour
+    le `FitResult` tracé ; `single_pulse(graph)` : nommée single / einzel / unique,
+    sinon la plus basse hors rapport cyclique (paramètre D, ou nom « 0.5 »).
+    `MainController.fit_foster(terms)` (Export PLECS › « Ajuster Foster sur la Zth »,
+    « Termes de Foster ») : graphique choisi s'il est une Zth, sinon le premier ;
+    unités s et K/W contrôlées ; `PlecsSettings.foster` hors pile, modèle par
+    `change_points`.
   - `library.py` : librairie de composants (dossier, partageable) :
     `<librairie>/<Catégorie>/<Référence>` + `.json` (fiche), `.pdig.json` (projet source),
     `.xml` (PLECS). `scan` (entrées = fichiers de même nom d'un même dossier, métadonnées
@@ -220,8 +242,15 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   - `parameters.py` : paramètres déclarés d'un graphique (`Parameter` : symbole, unité,
     valeur fixe ou None = variable, valeur par courbe dans `Dataset.values[clé]`, dans
     l'unité déclarée). `parameter_key` (sans casse ni indices, Tvj = Tj), `PAIR` (repris
-    par signals). `of(graph, dataset)` / `resolve` : déclarés d'abord, puis condition et
-    nom (secours) ; `declared` -> fiche JSON (`"parameters"` du graphique et des courbes,
+    par signals), `pairs` (plages « -5 to 18 V » / « … » écartées, signe ohm U+2126 -> Ω).
+    `fill_from_names` (`bare_values` : « -2 V » hors paires et plages) : valeur manquante
+    du seul paramètre variable de cette dimension, nom puis condition ; appelée par
+    `infer` et `MainController._parameters_changed`, n'écrase rien.
+    `of(graph, dataset)` / `resolve` : graphique déclaré (`is_declared` : un paramètre, ou
+    `Graph.declared` mis par toute modification de la déclaration et par `infer`) = ses
+    déclarations seules (un paramètre retiré ne revient pas du texte) ; jamais déclaré :
+    condition et nom (anciens projets ; `compare.Curve.declared`, `"declared"` de la
+    fiche, aussi pour `plecs.curve_conditions`) ; `declared` -> fiche JSON (`"parameters"` du graphique et des courbes,
     `compare.Curve.parameters`, relus par `sheet`) ; `signals.curve_parameters(curve,
     declared=)` s'en sert, donc tables, `curve()` et `groups.summary` aussi. `infer`
     (« Déduire des courbes », import PDF par `pdfimport._temperatures`) ; `problems`
@@ -255,15 +284,22 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     d'un axe de paramètre (`_blend_missing`), prolongement `extend` (none / linear /
     constant) ; `origin` par case (relevée, interpolée, prolongée, vide). Évaluation
     multilinéaire (`RegularGridInterpolator`, log10 sur les axes log), `evaluate(x,
-    VGS=..)` ; `to_dict` / `from_dict` (« ParamDigitizer table v1 », nan -> null).
+    VGS=..)`, `usage()` (appel à écrire) ; `to_dict` / `from_dict` (« ParamDigitizer
+    table v1 », nan -> null). Fiche JSON : `export.component_dict(c, tables=True)`
+    (fiche écrite et publiée seulement ; `table_dicts` : tables construites + erreurs,
+    signalées par `library.publish`) ; `compare.sheet_of(path, tables=)`.
+    Formules : `table([F1]; x; symbole; valeur; ...)` (`signals.TableCall`,
+    `_table_input` : paramètres rangés par `parameter_key`, valeurs nombres en SI ou
+    signaux convertis par `_factor`, erreur qui donne l'appel attendu),
+    `CurveTables.find_table` (composant ouvert : nom et Référence:nom, construit au
+    premier besoin, `table_errors` ; librairie : « tables » des fiches).
     `Table.locate` / `points` : indices et points d'une courbe source (`swapped`).
     `component_curves(component, graphes)`. `TableDef` (recette : nom, graphiques par
     leur nom, swap, extend, count, x_min / x_max) dans `Component.tables` (projet,
     hors pile, `document._table_def` : import tardif, tables -> compare -> document) ;
     `compatible_graphs` : même type (`groups.kind_of`) et mêmes dimensions. Suite
-    prévue : `table(...)` dans les formules avec paramètres en
-    signaux, fiche JSON, lois d'extrapolation (V, T, Rg) et export PLECS « Lookup
-    table and formula ».
+    prévue : lois d'extrapolation (V, T, Rg) et export PLECS « Lookup table and
+    formula ».
   - `pointops.py` : décimer / lisser une partie des points d'une courbe (indices
     sélectionnés, traités par morceaux contigus `runs`). `decimate` -> masque des points
     gardés (1 sur n, Douglas-Peucker perpendiculaire `extraction.simplify_mask`,
@@ -394,9 +430,16 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
 - `tests/` : `test_model.py` (calculs), `test_plecs.py`, `test_compare.py`, `test_zoom.py`,
   `test_library.py`, `test_groups.py`, `test_pdfimport.py`, `test_datasheet.py`, `test_plotimage.py`,
   `test_curvetrace.py` (relevé, légende, lecture des mots), `test_pointops.py`, `test_scope.py` (capture
-  Tektronix synthétique, texte du panneau donné), `test_signals.py` (calculs entre signaux), `test_tables.py` (fonctions tabulées), `test_parameters.py` (paramètres déclarés),
+  Tektronix synthétique, texte du panneau donné), `test_signals.py` (calculs entre signaux), `test_tables.py` (fonctions tabulées), `test_parameters.py` (paramètres déclarés), `test_foster.py` (modèle de Foster),
   `test_gui.py`
   (contrôleurs sans écran).
+
+## Documentation
+
+- `README.md` : référence des commandes (à tenir à jour à chaque fonction).
+- `docs/guide.md` : guide d'utilisation, démarches pas à pas (premier chapitre : modèle
+  thermique PLECS depuis une datasheet). Mettre à jour la démarche touchée par un
+  changement ; nouveaux chapitres listés « À venir » dans son sommaire.
 
 ## Choix de conception à respecter
 
@@ -431,7 +474,7 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   vidage de la corbeille (à la main). Jamais essayée sur un vrai partage réseau.
 
 - Export PLECS : jamais importé dans PLECS lui-même ; classes « IGBT with Diode » /
-  « MOSFET with Diode », modèle de Cauer, ajustement de Foster sur une courbe Zth(t).
+  « MOSFET with Diode », modèle de Cauer.
 
 - Import PDF (J0 à J4 faits) : graphiques en image : graduations en exposant (10^n) non
   lues ; étiquettes à trait de rappel d'un réseau dense mal suivies (d'où l'attribution

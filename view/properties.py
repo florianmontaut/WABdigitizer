@@ -18,6 +18,9 @@ from model.plecs import ROLES
 
 # libellé affiché -> rôle enregistré
 PLECS_ROLES = {label: key for key, label in ROLES.items()}
+# rôle -> libellé des réglages de l'export (sources, loi en Rg)
+PLECS_SOURCES = {"turn_on": "fermeture", "turn_off": "ouverture", "conduction": "conduction"}
+PLECS_RG = {"turn_on": "fermeture", "turn_off": "ouverture"}
 # libellé affiché -> type / groupe enregistré (model.datasheet.KINDS, model.groups.GROUPS)
 KIND_LABELS = {label: key for key, label in KINDS.items()}
 GROUP_LABELS = {label: key for key, label in GROUPS.items()}
@@ -43,8 +46,34 @@ def component() -> ptree.Parameter:
              "tip": "Énergie nulle à 0 V : PLECS la fait varier avec la tension"},
             {"name": "Facteur de sécurité Csecu", "type": "bool", "value": False,
              "tip": "Formules E*Csecu et v*Csecu, variable Csecu réglée dans PLECS"},
+            {"name": "Sources", "type": "group", "expanded": False,
+             "tip": "Tables PLECS tirées des graphiques qui ont le rôle, ou d'une fonction "
+                    "tabulée (réseau de courbes)", "children": [
+                {"name": f"Source {label}", "type": "list", "limits": {"Graphiques": ""},
+                 "value": ""} for label in PLECS_SOURCES.values()] + [
+                {"name": "Paramètres imposés", "type": "str", "value": "",
+                 "tip": "Variables des fonctions qui ne sont pas des axes PLECS : « VGS = "
+                        "18 V » (aussi Tj ou VDS constants)"},
+            ]},
+            {"name": "Loi en Rg", "type": "group", "expanded": False,
+             "tip": "E*lookup('Rgon_table', Rgon, T) : rapport E(Rg)/E(Rg de test) tiré "
+                    "d'une fonction E(RG; Tj)", "children": [
+                {"name": f"E(RG) {label}", "type": "list", "limits": {"Aucune": ""},
+                 "value": ""} for label in PLECS_RG.values()] + [
+                {"name": "Rg de test (Ω)", "type": "str", "value": "",
+                 "tip": "Vide : lue dans les paramètres des graphiques d'énergie (RG = 2,5 Ω)"},
+            ]},
+            {"name": "Exposant Kv (tension)", "type": "str", "value": "",
+             "tip": "E*(v/Vref)^Kv quand la table n'a qu'une tension ; vide : ligne 0 V "
+                    "(énergie proportionnelle à v) ou tensions de la table"},
             {"name": "Modèle thermique Foster", "type": "text", "value": "",
              "tip": "Une ligne « R tau » par élément (K/W, s), collage Excel accepté"},
+            {"name": "Termes de Foster", "type": "int", "value": 4, "limits": (1, 12),
+             "tip": "Nombre de termes R·(1 − exp(−t/τ)) au plus"},
+            {"name": "Ajuster Foster sur la Zth", "type": "action",
+             "tip": "Courbe à impulsion unique du graphique d'impédance thermique : τ en "
+                    "échelle log, R ≥ 0 (moindres carrés non négatifs) ; remplit le modèle "
+                    "thermique et trace le modèle sur la courbe"},
             {"name": "Exporter pour PLECS", "type": "action"},
         ]},
     ])

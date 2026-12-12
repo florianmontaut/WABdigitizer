@@ -31,6 +31,8 @@ if(condition; si vrai; si faux = nan), constante nan. Ajoutées (abscisses irré
     curve([courbe]; x; VGE; 15; Tj; 125)  courbe choisie par ses paramètres (condition
                               ou nom de la courbe : « VGE = 15 V, Tj = 125 °C ») ; une
                               valeur entre deux courbes : courbe interpolée (VGS; 8.5)
+    table([F1]; x; VGS; [Vgs]; Tj; 125)  fonction tabulée (model.tables) : x puis chaque
+                              paramètre « symbole; valeur », valeur nombre (SI) ou signal
 
 Courbes de composants (curve) : [Référence] (composant d'une seule courbe),
 [Référence:Courbe], [Référence:Graphique], [Référence:Graphique:Courbe] ; les courbes du
@@ -71,6 +73,7 @@ EXTRA_FUNCTIONS = {
 }
 CURVE = "curve"                         # curve([courbe]; x) : caractéristique d'un composant
 CURVE_OPTIONS = ("inverse",)            # curve([courbe]; y; inverse) : courbe réciproque x(y)
+TABLE = "table"                         # table([fonction]; x; VGS; 15; Tj; [Tj]) : fonction tabulée
 FUNCTIONS_HELP = (
     "Signaux entre crochets : [Vce], [Graphique:Courbe] ; time ou t : temps (s). "
     "Fonctions : sin cos tan exp log log10 sqrt abs ; max min sum avg ; interp, steps ; "
@@ -79,7 +82,9 @@ FUNCTIONS_HELP = (
     + " ; curve([Référence]; x) (courbe d'un composant ouvert ou de la librairie : "
     "[Référence], [Référence:Courbe], [Référence:Graphique:Courbe] ; "
     "curve([Référence]; y; inverse) : courbe réciproque ; "
-    "curve([Référence]; x; VGE; 15) : courbe à VGE = 15 V). "
+    "curve([Référence]; x; VGE; 15) : courbe à VGE = 15 V) ; "
+    "table([F1]; x; VGS; 15; Tj; [Tj]) (fonction tabulée du composant ouvert, ou "
+    "[Référence:F1] de la librairie ; paramètres nombres ou signaux). "
     "Arguments séparés par « ; » (integ(x; t1; t2)), nombres en unités SI (2e-6).")
 
 
@@ -214,6 +219,8 @@ def curve_parameters(curve, declared=None) -> dict:
     """
     if declared is None:
         declared = getattr(curve, "parameters", ())
+    if getattr(curve, "declared", False):          # graphique déclaré : rien d'autre
+        return resolve(declared)
     return resolve(declared, curve.condition, curve.name)
 
 
@@ -313,6 +320,9 @@ class CurveTables:
         self.errors = []                    # fichiers de la librairie illisibles
         self._local = None
         self._library = None
+        self._local_tables = None
+        self._library_tables = None
+        self.table_errors = {}              # fonction du composant -> erreur
 
     @property
     def local(self) -> dict:
@@ -348,6 +358,58 @@ class CurveTables:
     def find(self, name: str):
         """Courbes désignées ([compare.Curve]) ou None : composant ouvert d'abord."""
         return _find(self.local, name) or _find(self.library, name)
+
+    # ------------------------------------------------------------ fonctions tabulées
+    @property
+    def local_tables(self) -> dict:
+        """Fonctions tabulées du composant ouvert : nom, et « Référence:nom »."""
+        if self._local_tables is None:
+            from .tables import TableError
+            self._local_tables, self.table_errors = {}, {}
+            component = self.component
+            reference = component.part_number or component.name if component else ""
+            for definition in getattr(component, "tables", []):
+                try:
+                    table = definition.build(component)
+                except TableError as error:
+                    self.table_errors[definition.name] = str(error)
+                    continue
+                self._local_tables.setdefault(definition.name, table)
+                if reference:
+                    self._local_tables.setdefault(f"{reference}:{definition.name}", table)
+        return self._local_tables
+
+    @property
+    def library_tables(self) -> dict:
+        """Fonctions tabulées des fiches de la librairie : « Référence:nom »."""
+        if self._library_tables is None:
+            from .tables import Table
+            self._library_tables = {}
+            if self.folder is not None:
+                try:
+                    paths = compare.library_files(self.folder)
+                except OSError:
+                    paths = []
+                for path in paths:
+                    try:
+                        sheet = compare.sheet_of(path, tables=True)
+                    except compare.CompareError:
+                        continue
+                    reference = sheet.get("part_number") or sheet.get("name") or ""
+                    for data in sheet.get("tables", []):
+                        try:
+                            table = Table.from_dict(data)
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        self._library_tables.setdefault(f"{reference}:{table.name}", table)
+        return self._library_tables
+
+    def find_table(self, name: str):
+        """Fonction tabulée désignée (model.tables.Table) ou None : composant ouvert d'abord."""
+        return _find(self.local_tables, name) or _find(self.library_tables, name)
+
+    def table_names(self) -> list:
+        return list(dict.fromkeys([*self.local_tables, *self.library_tables]))
 
     def names(self) -> list:
         return list(dict.fromkeys([*self.local, *self.library]))
@@ -399,6 +461,32 @@ def _curve_call(node: FuncNode) -> CurveCall:
     return CurveCall(node, options, parameters)
 
 
+@dataclass
+class TableCall:
+    """Appel table([nom]; x; symbole; valeur; ...) lu dans la formule."""
+    node: FuncNode
+    pairs: list                         # [(symbole, nœud de la valeur)]
+
+
+def _table_call(node: FuncNode) -> TableCall:
+    """table([nom]; x), puis des paires « symbole; valeur » (nombre ou signal)."""
+    args = node.args
+    if len(args) < 2 or not isinstance(args[0], ChannelNode):
+        raise FormulaError("table([fonction]; x; ...) : une fonction tabulée entre crochets "
+                           "puis l'abscisse, séparées par « ; »")
+    rest = list(args[2:])
+    if len(rest) % 2:
+        raise FormulaError(f"table([{args[0].name}]; x; ...) : paramètres par paires "
+                           "« symbole; valeur » (VGS; 15 ; Tj; [Tj])")
+    pairs = []
+    for symbol, value in zip(rest[::2], rest[1::2]):
+        if not isinstance(symbol, formules.VariableNode):
+            raise FormulaError(f"table([{args[0].name}]) : symbole de paramètre attendu "
+                               "avant chaque valeur (VGS; 15)")
+        pairs.append((symbol.name, value))
+    return TableCall(node, pairs)
+
+
 def _curve_calls(tree) -> tuple:
     """
     (identifiants, signaux entre crochets, appels curve) de la formule : le premier
@@ -418,6 +506,10 @@ def _curve_calls(tree) -> tuple:
             if node.func.lower() == CURVE:
                 calls.append(_curve_call(node))
                 args = args[1:2]
+            elif node.func.lower() == TABLE:
+                call = _table_call(node)
+                calls.append(call)
+                args = [args[1]] + [value for _, value in call.pairs]
             for arg in args:
                 walk(arg)
         else:
@@ -437,6 +529,9 @@ def _curve_inputs(calls, tables, input_units: dict, warnings: list) -> dict:
     """
     out = {}
     for call in calls:
+        if isinstance(call, TableCall):
+            out[id(call.node)] = _table_input(call, tables, input_units, warnings)
+            continue
         node = call.node
         ref = node.args[0].name
         curves = tables.find(ref) if tables is not None else None
@@ -460,6 +555,71 @@ def _curve_inputs(calls, tables, input_units: dict, warnings: list) -> dict:
                                 f"attend des {curve.x_axis.unit} (non converti)")
         out[id(node)] = (curve, factor)
     return out
+
+
+def _factor(node, wanted_unit: str, what: str, input_units: dict, warnings: list) -> float:
+    """
+    Facteur vers l'unité wanted_unit d'une valeur de la formule : signal d'unité connue
+    converti (mA -> A), nombre seul en SI ; dimensions différentes : signalé, non converti.
+    """
+    from .parameters import unit_scale
+    target = unit_scale(wanted_unit)
+    unit = _Analyser(input_units).visit(node)
+    if unit is None:
+        return 1.0
+    if unit.literal:
+        return 1.0 / target
+    try:
+        wanted = units.parse_unit(wanted_unit) if wanted_unit else None
+    except (units.UnitError, ValueError):
+        wanted = None
+    if wanted is None:
+        return 1.0
+    if unit.dims == wanted.dims:
+        return unit.scale / wanted.scale
+    warnings.append(f"{what} en {describe_unit(unit)}, {wanted_unit} attendu (non converti)")
+    return 1.0
+
+
+def _table_input(call: TableCall, tables, input_units: dict, warnings: list) -> tuple:
+    """
+    (table, [(nœud, facteur)] dans l'ordre de ses axes) : fonction désignée, paramètres
+    rangés d'après leurs symboles (sans casse ni indices), valeurs converties.
+    """
+    node = call.node
+    ref = node.args[0].name
+    table = tables.find_table(ref) if tables is not None else None
+    if table is None:
+        known = tables.table_names() if tables is not None else []
+        error = getattr(tables, "table_errors", {}).get(ref)
+        if error:
+            raise FormulaError(f"table([{ref}]) : fonction non construite ({error})")
+        raise FormulaError(f"fonction tabulée inconnue : [{ref}] (fonctions : "
+                           + (", ".join(f"[{k}]" for k in known[:12]) or "aucune") + ")")
+    given = {}
+    for symbol, value in call.pairs:
+        key = parameter_key(symbol)
+        if key in given:
+            raise FormulaError(f"table([{ref}]) : {symbol} donné deux fois")
+        given[key] = (symbol, value)
+    expected = [a.symbol for a in table.axes[1:]]
+    usage = f"table([{ref}]; {table.axes[0].symbol}" + "".join(
+        f"; {s}; …" for s in expected) + ")"
+    unknown = [s for k, (s, _) in given.items() if k not in {a.key for a in table.axes[1:]}]
+    if unknown:
+        raise FormulaError(f"table([{ref}]) : {', '.join(unknown)} n'est pas une variable "
+                           f"de {table.title()} ; écrire {usage}")
+    missing = [a.symbol for a in table.axes[1:] if a.key not in given]
+    if missing:
+        raise FormulaError(f"table([{ref}]) : valeur de {', '.join(missing)} manquante ; "
+                           f"écrire {usage}")
+    inputs = [(node.args[1], _factor(node.args[1], table.axes[0].unit,
+                                     f"table([{ref}]) : x", input_units, warnings))]
+    for axis in table.axes[1:]:
+        symbol, value = given[axis.key]
+        inputs.append((value, _factor(value, axis.unit, f"table([{ref}]) : {symbol}",
+                                      input_units, warnings)))
+    return table, inputs
 
 
 def inverse(curve, ref: str = ""):
@@ -515,6 +675,12 @@ class SignalInterpreter(Interpreter):
 
     def visit_FuncNode(self, node: FuncNode):
         name = node.func.lower()
+        if name == TABLE:
+            table, inputs = self.curves[id(node)]
+            values = [self.visit(n).value for n, _ in inputs]
+            factors = [f for _, f in inputs]
+            return self.compute(name, lambda v: table(*[np.asarray(a, float) * f
+                                                        for a, f in zip(v, factors)]), values)
         if name == CURVE:
             curve, factor = self.curves[id(node)]
             x = self.visit(node.args[1]).value
@@ -576,6 +742,20 @@ class _Analyser(units._Analyser):
 
     def function(self, node):
         name = node.func.lower()
+        if name == TABLE:
+            entry = self.curves.get(id(node))
+            if entry is None:
+                return None
+            table, inputs = entry
+            for n, _ in inputs:
+                self.visit(n)
+            try:
+                unit = units.parse_unit(table.output.unit)
+            except (units.UnitError, ValueError):
+                self.note(f"table([{node.args[0].name}]) : unité « {table.output.unit} » "
+                          "non reconnue : unité du résultat non déterminée")
+                return None
+            return units.Unit(unit.dims, unit.scale, table.output.unit)
         if name == CURVE:
             self.visit(node.args[1])
             curve = self.curves.get(id(node), (None,))[0]

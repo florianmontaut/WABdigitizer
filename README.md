@@ -18,6 +18,9 @@ python -m pytest tests
 
 ## Utilisation
 
+Démarches pas à pas (modèle thermique PLECS depuis une datasheet…) : voir le
+[guide d'utilisation](docs/guide.md). Ce README décrit chaque commande.
+
 1. **Image** : `Ctrl+I`, `Ctrl+V` (capture d'un PDF) ou glisser-déposer. Un composant
    regroupe plusieurs graphiques (VCE(IC), Eon(IC), Coss(VDS)...).
 2. **Calibrer** (`C`) : cliquer l'origine **O** (croisement des axes), **X2** sur l'axe X
@@ -124,6 +127,10 @@ une fois par graphique** : propriétés du graphique, groupe **Paramètres**, bo
   (« VGS (V) ») dans ses propriétés.
 - **Déduire des courbes** déclare ce qui est écrit dans les conditions et les noms
   (« VGS = 10 V ») ; l'import PDF le fait de lui-même.
+- Une courbe nommée par sa seule valeur (« -2 V ») reçoit la valeur du paramètre variable
+  de même dimension (VGS en V), s'il est le seul : à la déclaration du paramètre, à
+  « Déduire des courbes » et à l'import. Une valeur déjà saisie n'est jamais remplacée ;
+  deux paramètres variables de même dimension (VGS et VDS) : rien n'est deviné.
 - Un symbole est comparé sans casse ni indices (VGS = V_GS = Vgs, Tvj = Tj) : une même
   grandeur déclarée deux fois, une unité inconnue ou une valeur de courbe manquante sont
   signalées dans la barre d'état. Clic droit sur un paramètre : le retirer.
@@ -139,8 +146,10 @@ déclaré garde l'affichage « nom (condition) ».
 
 Ces paramètres servent aux fonctions tabulées, à `curve()`, au résumé **Variables** et à
 l'export PLECS ; ils sont écrits dans la fiche JSON (`"parameters"` du graphique et de
-chaque courbe). Une courbe sans valeur déclarée est encore lue dans sa condition et son
-nom (anciens projets). Les champs Tj (°C) et Tension (V) des anciennes versions
+chaque courbe). Dès qu'un graphique a une déclaration (même vidée), elle seule compte :
+un paramètre retiré ne revient pas des conditions. Un graphique jamais déclaré (anciens
+projets) est encore lu dans les conditions et les noms de ses courbes. Une plage
+(« VGS = -5 to 18 V ») n'est jamais prise pour une valeur. Les champs Tj (°C) et Tension (V) des anciennes versions
 deviennent des paramètres déclarés à l'ouverture.
 
 ## Fonctions tabulées
@@ -164,7 +173,18 @@ ID(VDS; VGS; Tj) depuis les caractéristiques de sortie à 25 °C et à 175 °C.
   vide. **Copier la table** : collage dans Excel.
 
 Les fonctions sont enregistrées dans le projet (leur définition : la table est
-reconstruite depuis les courbes).
+reconstruite depuis les courbes), et dans la fiche JSON exportée ou publiée (`"tables"`,
+la table elle-même au format « ParamDigitizer table v1 » : axes, valeurs, origine des
+cases ; une fonction qui ne se construit pas est signalée à la publication).
+
+**Dans les calculs entre signaux**, `table([F1]; x; VGS; 15; Tj; [Tj])` évalue la
+fonction : x puis chaque paramètre par une paire « symbole; valeur », dans n'importe quel
+ordre (symboles sans casse ni indices). Une valeur est un nombre en SI ou un signal,
+converti dans l'unité de l'axe (mV -> V). Interpolation multilinéaire (log sur un axe
+log), `nan` hors de la table ; résultat dans l'unité de la grandeur de sortie. La
+fonction du composant ouvert se désigne par son nom ([F1]), celle d'un composant de la
+librairie par [Référence:F1]. La fenêtre des fonctions donne l'appel à écrire
+(`table([F1]; VDS; VGS; …; Tj; …)`).
 
 ## Importer une datasheet PDF
 
@@ -303,6 +323,7 @@ numérisation : formules sur les courbes du composant ouvert (graphiques calibr�
 | `curve([S25K420]; [CH4])` | caractéristique d'un composant : tension de la varistance au courant de CH4 (V) |
 | `curve([S25K420]; [CH1]; inverse)` | courbe réciproque : courant de la varistance à la tension de CH1 (A) |
 | `curve([IKW40N120:Sortie]; [CH4]; VGE; 15; Tj; 150)` | courbe d'un réseau choisie par ses paramètres |
+| `[CH4]*table([IMLT:F2]; [CH4]; VGS; 18; Tj; 100)` | pertes de conduction i·VDS(i) avec F2 = VDS(ID; VGS; Tj) (axes échangés), à 100 °C ; un paramètre peut aussi être un signal (voir Fonctions tabulées) |
 | `if(deriv(movavg([CH4]; 25)) < 0; curve([S25K420]; [CH4]))` | condition : tension de la varistance seulement quand le courant descend (sinon rien) |
 | `if(t > 2.1e-3 and [CH4] > 1; [CH1]; 0)` | `< <= > >= == !=`, `and or not`, `if(condition; si vrai; si faux)` (si faux omis : rien, `nan`) |
 
@@ -373,6 +394,30 @@ librairie est relue par
 - Toutes les courbes sont rééchantillonnées sur un axe de courant commun (saisi, ou
   automatique) ; options : point (0, 0), ligne 0 V d'énergie nulle, facteur de sécurité
   `Csecu`, modèle thermique de Foster (lignes « R tau »).
+- **Sources** (Export PLECS › Sources) : une table peut venir d'une **fonction tabulée**
+  au lieu des graphiques du rôle, par exemple la conduction VDS(ID; VGS; Tj) d'un réseau
+  de sortie. Ses variables qui ne sont pas des axes PLECS (VGS…) prennent les
+  **paramètres imposés** (« VGS = 18 V », interpolés entre deux courbes au besoin) ;
+  Tj et la tension de commutation deviennent les axes de la table.
+- **Loi en Rg** : une fonction E(RG; Tj), tirée du graphique « E = f(RG) » de la
+  datasheet, donne le rapport E(Rg)/E(Rg de test) écrit en table personnalisée
+  (`Rgon_table`, `Rgoff_table` ; `Rgrec_table` pour l'Err d'une diode) et la formule
+  `E*lookup('Rgon_table', Rgon, T)`. La variable Rgon vaut par défaut la Rg de test (lue
+  dans les paramètres des graphiques d'énergie, « RG = 2,5 Ω », ou saisie) ; ses bornes
+  sont celles de la table. PLECS extrapole linéairement : les températures de la loi
+  sont répétées 100 °C au-delà de ses bornes, pour que le rapport reste constant en
+  dehors.
+- **Modèle thermique de Foster** : « Ajuster Foster sur la Zth » prend la courbe à
+  impulsion unique du graphique d'impédance thermique (nommée « single pulse », sinon la
+  plus basse ; les courbes à rapport cyclique D = 0,5, « 0.2 »… ne servent pas) et
+  l'approche par Σ R·(1 − exp(−t/τ)) : τ sur une grille logarithmique (12 par décade,
+  une demi-décade de marge), R ≥ 0 par moindres carrés non négatifs en écart relatif,
+  grappes de τ fondues jusqu'au nombre de termes voulu (4 par défaut), puis τ et R
+  affinés ensemble. Les lignes « R tau » remplissent le modèle thermique ; le modèle est
+  tracé sur la courbe (annulable) ; Rth et écart maximal dans la barre d'état.
+- **Exposant Kv** : quand la table n'a qu'une tension Vref, `E*(max(v,0)/Vref)^Kv` au
+  lieu de la ligne 0 V (énergie proportionnelle à v) ; avec plusieurs tensions, PLECS
+  interpole entre elles et Kv est ignoré (signalé).
 
 ## Librairie de composants
 

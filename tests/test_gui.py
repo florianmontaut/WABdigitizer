@@ -276,11 +276,13 @@ def test_export_plecs_depuis_l_interface(ctrl, tmp_path):
     assert "catégorie" in ctrl.view.last_error
 
     ctrl.view.params["component"]["Catégorie"] = "IGBT"
-    ctrl.view.params["dataset"]["Condition"] = "Tj = 150 °C"     # lue en secours
+    ctrl.view.params["dataset"]["Condition"] = "Tj = 150 °C"     # graphique non déclaré
     assert not ctrl.export_plecs(path)
     assert "tension de commutation" in ctrl.view.last_error
-    ctrl.add_graph_parameter()                                   # VCE variable
-    ctrl.set_graph_parameter(0, symbol="VCE", unit="V")
+    ctrl.add_graph_parameter()                                   # Tj fixe, VCE variable
+    ctrl.set_graph_parameter(0, symbol="Tj", unit="°C", value="150")
+    ctrl.add_graph_parameter()
+    ctrl.set_graph_parameter(1, symbol="VCE", unit="V")
     ctrl.view.params["dataset"]["v:vce"] = "600"
     assert ctrl.dataset.values == {"vce": 600.0}
 
@@ -1635,3 +1637,61 @@ def test_courbe_a_completer_suivante(ctrl):
     ctrl.view.params["dataset"]["v:vgs"] = "18"
     assert ctrl.next_incomplete() is None
     assert "Aucune courbe" in ctrl.view.statusBar().currentMessage()
+
+
+def test_reglages_plecs_des_fonctions(ctrl):
+    from test_tables import mosfet
+    ctrl.set_component(mosfet(), None)
+    ctrl.select(0, None)
+    ctrl.open_tables()
+    ctrl.tables.add_function()                       # F1 : listes de l'export mises à jour
+    group = ctrl.view.params["component"].child("Export PLECS")
+    source = group.child("Sources").child("Source conduction")
+    assert "F1" in source.opts["limits"]
+    source.setValue("F1")
+    group.child("Sources")["Paramètres imposés"] = "VGS = 18 V"
+    group.child("Loi en Rg")["Rg de test (Ω)"] = "2,5"
+    group["Exposant Kv (tension)"] = "1.3"
+    s = ctrl.component.plecs
+    assert s.sources == {"conduction": "F1"} and s.imposed == "VGS = 18 V"
+    assert s.rg_test == "2,5" and s.kv == "1.3" and ctrl.dirty
+    ctrl.fill_properties()                           # relu tel quel
+    assert source.value() == "F1"
+
+
+def test_valeurs_des_noms_a_la_declaration(ctrl):
+    """Réseau nommé « 2 V », « 4 V » : déclarer VGS variable remplit les valeurs."""
+    from test_tables import mosfet
+    component = mosfet()
+    graph = component.graphs[0]
+    graph.datasets[0].name, graph.datasets[1].name = "12 V", "18 V"
+    ctrl.set_component(component, None)
+    ctrl.select(0, 1)
+    ctrl.add_graph_parameter()
+    ctrl.set_graph_parameter(0, symbol="VGS")
+    assert graph.datasets[1].values == {}                 # unité pas encore connue
+    ctrl.set_graph_parameter(0, unit="V")
+    assert [d.values for d in graph.datasets] == [{"vgs": 12.0}, {"vgs": 18.0}]
+    assert "2 valeur(s) lue(s)" in ctrl.view.statusBar().currentMessage()
+    assert ctrl.view.params["dataset"]["v:vgs"] == "18"
+
+
+def test_ajuster_foster_sur_la_zth(ctrl):
+    from test_foster import R, zth_graph
+    component = document.Component(name="M", category="MOSFET")
+    graph = zth_graph()
+    graph.image = np.full((100, 100, 3), 255, np.uint8)
+    component.graphs.append(graph)
+    ctrl.set_component(component, None)
+    result = ctrl.fit_foster(terms=4)
+    assert result is not None and result.rth == pytest.approx(R.sum(), rel=0.01)
+    assert ctrl.dataset.name == "Single pulse" and ctrl.dataset.fit is not None
+    group = ctrl.view.params["component"].child("Export PLECS")
+    assert len(group["Modèle thermique Foster"].splitlines()) == 4
+    assert ctrl.component.plecs.foster == group["Modèle thermique Foster"]
+    # modèle tracé dans les unités des axes (ms, K/W)
+    assert ctrl.dataset.fit.evaluate(np.array([1000.0]))[0] == pytest.approx(
+        result(np.array([1.0]))[0], rel=1e-6)
+    assert "Rth" in ctrl.view.statusBar().currentMessage()
+    ctrl.undo_stack.undo()                                  # modèle annulable
+    assert ctrl.dataset.fit is None
