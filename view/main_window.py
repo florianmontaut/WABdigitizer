@@ -79,6 +79,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.actionImportScope = a("Importer une capture d'oscilloscope...", "scope",
                                    "Capture d'écran Tektronix : voies numérisées, un graphique "
                                    "par voie (nouveau composant)", "Ctrl+Shift+T")
+        self.actionImportSession = a("Importer une séance d'oscilloscope...", "scope",
+                                     "Séance TektroWizard (dossier et index.json) : un "
+                                     "projet, un dossier par capture", "Ctrl+Shift+E")
         self.actionImportPdf = a("Importer une datasheet PDF...", "pdf",
                                  "Nouveau composant : graphiques, calibration et courbes "
                                  "lus dans une datasheet PDF vectorielle", "Ctrl+Shift+O")
@@ -202,7 +205,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_menus(self):
         menu = self.menuBar().addMenu("&Fichier")
         for act in (self.actionNew, self.actionOpen, self.actionImportPdf,
-                    self.actionImportScope, self.actionSave,
+                    self.actionImportScope, self.actionImportSession, self.actionSave,
                     self.actionSaveAs):
             menu.addAction(act)
         menu.addSeparator()

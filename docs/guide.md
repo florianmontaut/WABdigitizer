@@ -9,8 +9,9 @@ référence de chaque commande (raccourcis, options, formats).
 2. [Compléter un import PDF](#2-compléter-un-import-pdf)
 3. [Publier et comparer des composants](#3-publier-et-comparer-des-composants)
 
-À venir : relever une courbe à la main (image ou capture), calculs entre signaux sur une
-capture d'oscilloscope.
+À venir : relever une courbe à la main (image ou capture), numériser une séance
+d'oscilloscope prise avec TektroWizard, calculs entre signaux sur une capture
+d'oscilloscope.
 
 ---
 

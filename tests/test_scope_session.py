@@ -140,3 +140,59 @@ def test_import_de_la_seance_dans_l_application(tmp_path, panel):
         assert not ctrl.import_session(tmp_path / "rien", ask=False)
     finally:
         dispose(ctrl)
+
+
+def test_fenetre_d_import(tmp_path, panel):
+    """Fenêtre construite sans écran : lecture en arrière-plan, choix, puis import."""
+    from helpers import dispose, make_controller
+    from view.session_import_dialog import (BASE, CHECK, NAME, STATE,
+                                            SessionImportDialog)
+    from PyQt6 import QtCore
+    folder = tmp_path / "seance"
+    folder.mkdir()
+    session = scope_session.read_session(make_session(folder, 4, broken=(4,)))
+    ctrl = make_controller(tmp_path)
+    dialog = SessionImportDialog(session, ctrl.view)
+    try:
+        assert not dialog.ok.isEnabled()                 # pas avant la fin de la lecture
+        assert dialog.wait_read()
+        assert dialog.ok.isEnabled() and dialog.ok.text() == "Importer 3 capture(s)"
+        table = dialog.captures
+        assert table.item(0, BASE).text() == "200 µs/div"
+        assert [dialog.channels.item(r, 3).text() for r in range(2)] == ["V", "A"]
+        assert table.item(3, STATE).text().startswith("non lue")
+        assert table.item(3, CHECK).checkState() == QtCore.Qt.CheckState.Unchecked
+        dialog.check_triggered()                         # la 2 est manuelle
+        assert dialog.numbers() == {1, 3}
+        dialog.check_all()
+        assert dialog.numbers() == {1, 2, 3}             # la 4, illisible, reste décochée
+        dialog.channels.item(1, NAME).setText("I_PH1")
+        dialog.channels.item(0, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
+        choice = dialog.choice()
+        assert choice["choose"] == {"CH2"} and choice["labels"]["CH2"] == "I_PH1"
+        assert [r.entry.number for r in choice["read"]] == [1, 2, 3]
+        dialog._show(1)
+        assert "0002" in dialog.details.toPlainText()
+        dialog.check_none()
+        assert not dialog.ok.isEnabled()
+        dialog.reject()
+        assert ctrl.import_session(folder, ask=False, **choice)
+        assert [g.name for g in ctrl.component.graphs] == ["0001 I_PH1", "0002 I_PH1",
+                                                           "0003 I_PH1"]
+    finally:
+        dialog.deleteLater()
+        dispose(ctrl)
+
+
+def test_seance_glissee(tmp_path, panel):
+    from helpers import dispose, make_controller
+    folder = tmp_path / "seance"
+    folder.mkdir()
+    make_session(folder, 2)
+    ctrl = make_controller(tmp_path)
+    try:
+        ctrl.open_files([str(folder / "index.json")])   # sans écran : toute la séance
+        assert len(ctrl.component.graphs) == 4 and ctrl.foldered()
+        assert not ctrl._is_session(tmp_path)
+    finally:
+        dispose(ctrl)

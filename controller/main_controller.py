@@ -115,6 +115,7 @@ class MainController(QtCore.QObject):
         view.actionOpen.triggered.connect(self.open_project)
         view.actionImportPdf.triggered.connect(self.open_pdf)
         view.actionImportScope.triggered.connect(self.open_scope)
+        view.actionImportSession.triggered.connect(self.open_session)
         if not pdfimport.available():
             view.actionImportPdf.setEnabled(False)
             view.actionImportPdf.setToolTip("Import PDF indisponible : installez pdfminer.six "
@@ -695,13 +696,48 @@ class MainController(QtCore.QObject):
         self.view.message(text, 10000)
         return True
 
+    @staticmethod
+    def _is_session(path) -> bool:
+        path = pathlib.Path(path)
+        if path.is_dir() or path.name.lower() == "index.json":
+            return scope_session.is_session(path)
+        return False
+
+    def open_session(self, folder=None) -> bool:
+        """
+        Fichier › Importer une séance d'oscilloscope : dossier choisi (ou donné), captures
+        et voies choisies dans SessionImportDialog (lues pendant ce temps), puis
+        import_session. Sans écran : toute la séance.
+        """
+        if not self._ask_discard():
+            return False
+        if not folder:
+            folder = QtWidgets.QFileDialog.getExistingDirectory(
+                self.view, "Importer une séance d'oscilloscope (dossier TektroWizard)",
+                self._dialog_dir())
+            if not folder:
+                return False
+        try:
+            session = scope_session.read_session(folder)
+        except ValueError as error:
+            self.view.error("Séance d'oscilloscope", str(error))
+            return False
+        self._remember_dir(session.folder)          # dossier des séances, la prochaine fois
+        if QtWidgets.QApplication.platformName() == "offscreen":
+            return self.import_session(session.folder, ask=False)
+        from view.session_import_dialog import SessionImportDialog
+        dialog = SessionImportDialog(session, self.view)
+        if not dialog.exec():
+            return False
+        return self.import_session(session.folder, ask=False, **dialog.choice())
+
     def import_session(self, folder, numbers=None, choose=None, labels=None,
-                       ask=True) -> bool:
+                       ask=True, read=None) -> bool:
         """
         Séance TektroWizard -> un projet (sans fichier, à enregistrer) : un dossier de
         l'arborescence par capture, un graphique par voie. numbers : numéros des captures
-        (toutes par défaut) ; choose / labels : voies retenues et leurs noms.
-        Captures lues en arrière-plan dans plusieurs fils (scope_session.read_captures).
+        (toutes par défaut) ; choose / labels : voies retenues et leurs noms ; read :
+        captures déjà lues (fenêtre d'import), sinon lues ici dans plusieurs fils.
         """
         if ask and not self._ask_discard():
             return False
@@ -714,13 +750,17 @@ class MainController(QtCore.QObject):
         if not entries:
             self.view.message("Aucune capture choisie : rien n'est importé", 5000)
             return False
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
-        try:
-            read = scope_session.read_captures(
-                entries, lambda n, total, _r: self.view.message(
-                    f"Lecture des captures : {n} / {total}", 0))
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
+        if read is not None:
+            wanted = {e.number for e in entries}
+            read = [r for r in read if r.entry.number in wanted]
+        else:
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+            try:
+                read = scope_session.read_captures(
+                    entries, lambda n, total, _r: self.view.message(
+                        f"Lecture des captures : {n} / {total}", 0))
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
         component, warnings = scope_session.to_component(session, read, choose, labels)
         if not component.graphs:
             self.view.error("Séance d'oscilloscope", f"{session.name} : aucune voie lue")
@@ -763,7 +803,9 @@ class MainController(QtCore.QObject):
 
     def open_files(self, paths):
         for path in paths:
-            if str(path).lower().endswith(".json"):
+            if self._is_session(path):          # dossier d'une séance, ou son index.json
+                self.open_session(path)
+            elif str(path).lower().endswith(".json"):
                 self.load_project(path)
             elif str(path).lower().endswith(".pdf"):
                 self.import_pdf(path)

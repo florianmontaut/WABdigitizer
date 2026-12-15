@@ -239,8 +239,7 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     gardée dans `ReadCapture.error`), `to_component(session, lues, choose, labels)` :
     graphiques « 0002 V_HT », courbe « V_HT », `Graph.folder` = `folder_name`
     (« 0002 · 13:10:30 · man. · zoom 5 ms/div »), notes par capture.
-    `MainController.import_session(dossier, numbers, choose, labels)` (sans fenêtre pour
-    l'instant). Séance réelle (9 captures) : 6,6 s, projet de 2,7 Mo.
+    `MainController.import_session(dossier, numbers, choose, labels, read)`. Séance réelle (9 captures) : 6,6 s, projet de 2,7 Mo.
   - `signals.py` (branche `tektronix`, O5) : calculs entre signaux sur les courbes d'un
     composant (temps en abscisse), moteur de formules (`SignalInterpreter` : `deriv`,
     `integ` (cumulée ou entre t1 et t2), `mean`, `rms`, `pkpk`, `movavg` ; `t` / `time`).
@@ -393,6 +392,16 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
   open_scope` / `import_scope(array, nom, choose)` (sans écran : toutes les voies) : nouveau
   composant sans fichier ; `_scope_wanted` : une image ouverte, glissée ou collée reconnue
   comme capture -> question (sans écran : `view.answer`).
+- `view/session_import_dialog.py` : import d'une séance TektroWizard
+  (`SessionImportDialog(session)`) : captures à cocher (Toutes / Aucune / Déclenchements
+  seuls ; illisible décochée), voies communes (`Session.channels`, nom modifiable, unité
+  lue à l'écran si absente des réglages), aperçu `scope_import_dialog.draw_capture`
+  (partagé avec l'import d'une capture). Lecture par `SessionReader` (QThread autour de
+  `scope_session.read_captures`, signal `read(rang, ReadCapture)`, annulée à la
+  fermeture) ; « Importer » après la lecture ; `choice()` -> `import_session(numbers,
+  choose, labels, read)` (captures déjà lues, pas relues) ; `wait_read()` pour les tests.
+  `MainController.open_session` (Ctrl+Shift+E ; sans écran : toute la séance) ; dossier
+  ou `index.json` glissé : `_is_session` dans `open_files`.
 - `view/library_panel.py` (dock « Librairie » de la fenêtre principale, actions créées
   par `MainWindow`) + `controller/library_controller.py` (lecture, table filtrée et triée,
   sélection). Publier, ouvrir, comparer, supprimer : `MainController` (`publish`,
@@ -461,7 +470,8 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
 - `tests/` : `test_model.py` (calculs), `test_plecs.py`, `test_compare.py`, `test_zoom.py`,
   `test_library.py`, `test_groups.py`, `test_pdfimport.py`, `test_datasheet.py`, `test_plotimage.py`,
   `test_curvetrace.py` (relevé, légende, lecture des mots), `test_pointops.py`, `test_scope.py` (capture
-  Tektronix synthétique, texte du panneau donné), `test_signals.py` (calculs entre signaux), `test_tables.py` (fonctions tabulées), `test_parameters.py` (paramètres déclarés), `test_foster.py` (modèle de Foster),
+  Tektronix synthétique, texte du panneau donné), `test_scope_session.py` (séance
+  TektroWizard synthétique, fenêtre d'import sans écran), `test_signals.py` (calculs entre signaux), `test_tables.py` (fonctions tabulées), `test_parameters.py` (paramètres déclarés), `test_foster.py` (modèle de Foster),
   `test_gui.py`
   (contrôleurs sans écran).
 

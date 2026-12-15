@@ -314,6 +314,27 @@ grille), unités, noms donnés aux voies sur l'oscilloscope, base de temps, born
 zoomée (séances récentes ; sinon lues à l'écran, à vérifier). L'image ne sert plus qu'aux
 tracés.
 
+### Importer une séance entière
+
+Fichier › **Importer une séance d'oscilloscope...** (`Ctrl+Shift+E`) : choisir le dossier
+d'une séance TektroWizard (glisser le dossier ou son `index.json` sur la fenêtre fait de
+même). La fenêtre d'import liste les captures (heure, origine déclenchement / manuelle,
+vue simple ou zoomée, base de temps, nombre de points à vérifier) et les lit en
+arrière-plan ; la liste se remplit au fur et à mesure.
+
+- **Captures** à cocher : toutes par défaut, « Déclenchements seuls » pour écarter les
+  captures manuelles ; une capture illisible est signalée et décochée.
+- **Voies** communes à la séance : à cocher, nom modifiable (nom donné sur
+  l'oscilloscope par défaut), unité des réglages GPIB, sinon lue à l'écran.
+- **Aperçu** de la capture choisie avec ses tracés lus, et ses points à vérifier.
+
+Résultat : **un projet pour la séance**. L'arborescence range chaque capture dans un
+dossier (« 0002 · 13:10:30 · man. · zoom 5 ms/div »), une courbe par voie
+(« 0002 V_HT ») ; les voies d'une capture partagent son image (écrite une fois dans le
+projet). Les calculs entre signaux et le comparateur travaillent d'une capture à l'autre,
+par exemple `[0002 V_HT] * [0002 I_PH1]`. Notes du composant : un paragraphe par
+capture.
+
 ## Calculs entre signaux
 
 Outils › **Calculs entre signaux...** (`Ctrl+Shift+M`), fenêtre à côté de la

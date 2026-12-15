@@ -24,6 +24,31 @@ def parse_time(text: str) -> float:
     return parse_value(text)
 
 
+def draw_capture(capture, image, highlight=-1) -> QtGui.QPixmap:
+    """Capture assombrie, tracés lus (voie highlight en gras), zéros, cadre de la grille."""
+    pixmap = QtGui.QPixmap.fromImage(array_to_qimage(np.ascontiguousarray(image)))
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    painter.fillRect(pixmap.rect(), QtGui.QColor(0, 0, 0, 150))   # capture assombrie
+    g = capture.graticule
+    for k, ch in enumerate(capture.channels):
+        if not len(ch.pixels):
+            continue
+        color = QtGui.QColor(*ch.color)
+        width = 3 if k == highlight else 1.5
+        painter.setPen(QtGui.QPen(color, width))
+        painter.drawPolyline(QtGui.QPolygonF(
+            [QtCore.QPointF(float(x), float(y)) for x, y in ch.pixels]))
+        if ch.zero_y is not None:          # zéro de la voie
+            painter.setPen(QtGui.QPen(color, 2, QtCore.Qt.PenStyle.DashLine))
+            painter.drawLine(QtCore.QPointF(g.x0 - 14, ch.zero_y),
+                             QtCore.QPointF(g.x0 + 30, ch.zero_y))
+    painter.setPen(QtGui.QPen(QtGui.QColor("#9e9e9e"), 1))
+    painter.drawRect(QtCore.QRectF(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0))
+    painter.end()
+    return pixmap
+
+
 class ScopeImportDialog(QtWidgets.QDialog):
 
     def __init__(self, capture, image, name="", parent=None):
@@ -161,26 +186,7 @@ class ScopeImportDialog(QtWidgets.QDialog):
 
     # ------------------------------------------------------------ aperçu
     def _show(self, row, *_):
-        pixmap = QtGui.QPixmap.fromImage(array_to_qimage(np.ascontiguousarray(self.image)))
-        painter = QtGui.QPainter(pixmap)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        painter.fillRect(pixmap.rect(), QtGui.QColor(0, 0, 0, 150))   # capture assombrie
-        g = self.capture.graticule
-        for k, ch in enumerate(self.capture.channels):
-            if not len(ch.pixels):
-                continue
-            color = QtGui.QColor(*ch.color)
-            width = 3 if k == row else 1.5
-            painter.setPen(QtGui.QPen(color, width))
-            painter.drawPolyline(QtGui.QPolygonF(
-                [QtCore.QPointF(float(x), float(y)) for x, y in ch.pixels]))
-            if ch.zero_y is not None:          # zéro de la voie
-                painter.setPen(QtGui.QPen(color, 2, QtCore.Qt.PenStyle.DashLine))
-                painter.drawLine(QtCore.QPointF(g.x0 - 14, ch.zero_y),
-                                 QtCore.QPointF(g.x0 + 30, ch.zero_y))
-        painter.setPen(QtGui.QPen(QtGui.QColor("#9e9e9e"), 1))
-        painter.drawRect(QtCore.QRectF(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0))
-        painter.end()
+        pixmap = draw_capture(self.capture, self.image, row)
         self.preview.setPixmap(pixmap.scaled(
             self.preview.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatio,
             QtCore.Qt.TransformationMode.SmoothTransformation))
