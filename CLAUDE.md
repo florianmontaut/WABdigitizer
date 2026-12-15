@@ -51,6 +51,13 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     `temperature` / `voltage` des courbes -> paramètres Tj / VDC (ou VCE... lu dans la
     condition) à la lecture (`_migrate_conditions`).
     Fichier `*.pdig.json` (« ParamDigitizer project v1 »), image et masques compressés dedans.
+    Image partagée par plusieurs graphiques (même objet numpy : voies d'une capture
+    d'oscilloscope) : écrite une fois dans `"images"` du projet, `"image_ref"` dans le
+    graphique (`Component.shared_images`), relue en un seul objet ; les autres images
+    restent dans leur graphique. Les images ne sont jamais modifiées en place : à garder.
+    `Graph.folder` : dossier de l'arborescence ; un projet qui en a est rangé par dossier
+    (`MainController.foldered`, clés `FOLDER_PREFIX`, glisser vers un dossier sans effet)
+    au lieu des groupes.
   - `export.py` : CSV, grille commune, `interp(...)`, fiche « ParamDigitizer component v1 ».
   - `plecs.py` : description thermique PLECS (XML « SemiconductorLibrary » 1.1). Rôle
     par graphique (`Graph.plecs_role`), Tj / tension par courbe, réglages dans
@@ -221,6 +228,17 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     `zoom`) prioritaires sur l'écran ; `import_scope(state=)`, passé par `open_scope` et
     `add_image_file`. Séance réelle du DPO7054C (non versionnée) : `test_seance_dpo7054`,
     dossier `TEKTRO_SESSION` ou `tests/captures_DPO/2026-12-15_130946`, sinon ignoré.
+    `capture_graphs(capture, image, source, choose, labels, prefix, folder)` : graphiques
+    d'une capture (une image numpy partagée par ses voies) ; `to_component` s'en sert.
+  - `scope_session.py` : séance TektroWizard (option B : un projet pour la séance).
+    `read_session(dossier ou fichier)` -> `Session` (index seul : `SessionEntry` numéro,
+    chemin, date, origine, réglages ; `channels()` voies affichées : étiquette, unité),
+    `read_captures(entrées, progress, cancel)` (`WORKERS` = 4 fils, ordre gardé, erreur
+    gardée dans `ReadCapture.error`), `to_component(session, lues, choose, labels)` :
+    graphiques « 0002 V_HT », courbe « V_HT », `Graph.folder` = `folder_name`
+    (« 0002 · 13:10:30 · manuelle · zoom 5 ms/div »), notes par capture.
+    `MainController.import_session(dossier, numbers, choose, labels)` (sans fenêtre pour
+    l'instant). Séance réelle (9 captures) : 6,6 s, projet de 2,7 Mo.
   - `signals.py` (branche `tektronix`, O5) : calculs entre signaux sur les courbes d'un
     composant (temps en abscisse), moteur de formules (`SignalInterpreter` : `deriv`,
     `integ` (cumulée ou entre t1 et t2), `mean`, `rms`, `pkpk`, `movavg` ; `t` / `time`).

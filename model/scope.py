@@ -889,24 +889,26 @@ def time_text(seconds) -> str:
     return f"{float(seconds) / factor:.4g} {prefix}s"
 
 
-def to_component(capture: ScopeCapture, image, name: str = "Capture d'oscilloscope",
-                 source: str = "", choose=None, labels=None) -> tuple:
+def capture_graphs(capture: ScopeCapture, image, source: str = "", choose=None, labels=None,
+                   prefix: str = "", folder: str = "") -> tuple:
     """
-    Capture lue -> (Component, avertissements) : un graphique par voie, sur la même image,
-    chacun calibré (temps commun, échelle et zéro de la voie) ; courbe = médiane du tracé,
-    points en pixels. choose : noms des voies retenues (toutes par défaut) ; labels :
-    voie -> nom donné par l'utilisateur.
+    Capture lue -> (graphiques, avertissements, lignes de notes) : un graphique par voie,
+    sur la même image (un seul tableau partagé), chacun calibré (temps commun, échelle et
+    zéro de la voie) ; courbe = médiane du tracé, points en pixels. choose : noms des voies
+    retenues (toutes par défaut) ; labels : voie -> nom donné par l'utilisateur ; prefix :
+    devant le nom des graphiques (« 0002 V_HT ») ; folder : dossier de l'arborescence.
     """
-    from .document import Axis, Component, Dataset, Graph
+    from .document import Axis, Dataset, Graph
     labels = labels or {}
-    component = Component(name=name)
+    graphs = []
     warnings = list(capture.warnings)
+    shared = np.ascontiguousarray(np.asarray(image)[:, :, :3])   # une image pour les voies
     for ch in capture.channels:
         if choose is not None and ch.name not in choose:
             continue
         label = labels.get(ch.name) or ch.label or ch.name
-        graph = Graph(name=label, image=np.ascontiguousarray(np.asarray(image)[:, :, :3]),
-                      source=source)
+        graph = Graph(name=f"{prefix} {label}".strip(), image=shared, source=source,
+                      folder=folder)
         graph.x_axis = Axis("t", "s")
         graph.y_axis = Axis(label, ch.unit)
         dataset = Dataset(name=label, color="#%02x%02x%02x" % tuple(int(c) for c in ch.color),
@@ -917,19 +919,27 @@ def to_component(capture: ScopeCapture, image, name: str = "Capture d'oscillosco
         else:
             warnings.append(f"{label} : échelle, zéro ou base de temps inconnu, non calibré")
         graph.datasets = [dataset]          # après la calibration : ordre gardé
-        component.graphs.append(graph)
+        graphs.append(graph)
         warnings += [f"{label} : {w}" for w in ch.warnings]
     zoom = (f", vue zoomée de {time_text(capture.zoom_window[0])} à "
             f"{time_text(capture.zoom_window[1])}" if capture.zoom_window else "")
     lines = [f"Capture d'oscilloscope{' ' + source if source else ''} : "
-             f"{len(component.graphs)} voie(s), "
+             f"{len(graphs)} voie(s), "
              f"{time_text(capture.time_per_div or 0)}/div{zoom}."]
     if capture.measurements:
         lines.append("Mesures de l'écran : " + " ; ".join(
             f"{n} {k} {v:g} {u}" for n, k, v, u in capture.measurements))
     if warnings:
         lines += ["", "À vérifier :"] + [f"- {w}" for w in warnings]
-    component.notes = "\n".join(lines)
+    return graphs, warnings, lines
+
+
+def to_component(capture: ScopeCapture, image, name: str = "Capture d'oscilloscope",
+                 source: str = "", choose=None, labels=None) -> tuple:
+    """Capture lue -> (Component, avertissements) : capture_graphs dans un composant."""
+    from .document import Component
+    graphs, warnings, lines = capture_graphs(capture, image, source, choose, labels)
+    component = Component(name=name, graphs=graphs, notes="\n".join(lines))
     return component, warnings
 
 

@@ -199,6 +199,8 @@ class Graph:
     group: str = ""                              # groupe (groups.GROUPS) ; vide : d'après le type
     parameters: list = field(default_factory=list)   # paramètres déclarés (Parameter)
     declared: bool = False                       # déclaration touchée (même vide) : seule lue
+    folder: str = ""                             # dossier de l'arborescence (capture d'une
+    #                                              séance) ; vide : rangé par groupe
 
     @property
     def calibrated(self) -> bool:
@@ -228,27 +230,42 @@ class Graph:
         for dataset in self.datasets:
             dataset.sort(calibration)
 
-    def to_dict(self) -> dict:
-        return {"name": self.name, "source": self.source,
+    def to_dict(self, image_ref: int | None = None) -> dict:
+        """image_ref : numéro de l'image dans la table du projet (image partagée)."""
+        out = {"name": self.name, "source": self.source,
                 "x_axis": vars(self.x_axis), "y_axis": vars(self.y_axis),
                 "calibration": self.calibration.to_dict() if self.calibration else None,
                 "extraction": self.extraction.to_dict(), "plecs_role": self.plecs_role,
                 "kind": self.kind, "group": self.group,
                 "parameters": [p.to_dict() for p in self.parameters],
                 "declared": self.declared,
-                "datasets": [d.to_dict(self.calibration) for d in self.datasets],
-                "image": encode_array(self.image)}
+                "datasets": [d.to_dict(self.calibration) for d in self.datasets]}
+        if self.folder:
+            out["folder"] = self.folder
+        if image_ref is None:
+            out["image"] = encode_array(self.image)
+        else:
+            out["image_ref"] = image_ref
+        return out
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Graph":
-        graph = cls._from_dict(data)
+    def from_dict(cls, data: dict, images=()) -> "Graph":
+        """images : images partagées du projet (décodées), désignées par « image_ref »."""
+        graph = cls._from_dict(data, images)
         _migrate_conditions(graph, data.get("datasets", []))
         return graph
 
     @classmethod
-    def _from_dict(cls, data: dict) -> "Graph":
+    def _from_dict(cls, data: dict, images=()) -> "Graph":
+        ref = data.get("image_ref")
+        if ref is not None:
+            if not 0 <= int(ref) < len(images):
+                raise ValueError(f"image partagée {ref} absente du projet")
+            image = images[int(ref)]
+        else:
+            image = decode_array(data.get("image"))
         return cls(name=data["name"], source=data.get("source", ""),
-                   image=decode_array(data.get("image")),
+                   image=image, folder=data.get("folder", ""),
                    calibration=(AxisCalibration.from_dict(data["calibration"])
                                 if data.get("calibration") else None),
                    x_axis=Axis(**data.get("x_axis", {})), y_axis=Axis(**data.get("y_axis", {})),
@@ -308,23 +325,47 @@ class Component:
         self.graphs.append(graph)
         return graph
 
+    def shared_images(self) -> list:
+        """Images portées par plusieurs graphiques (même objet), dans l'ordre d'apparition."""
+        seen, shared = {}, []
+        for graph in self.graphs:
+            if graph.image is None:
+                continue
+            key = id(graph.image)
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] == 2:
+                shared.append(graph.image)
+        return shared
+
     def to_dict(self) -> dict:
-        return {"format": PROJECT_FORMAT, "name": self.name,
-                "manufacturer": self.manufacturer, "part_number": self.part_number,
-                "category": self.category, "notes": self.notes,
-                "plecs": self.plecs.to_dict(),
-                "graphs": [g.to_dict() for g in self.graphs],
-                "computed": [c.to_dict() for c in self.computed],
-                "tables": [t.to_dict() for t in self.tables]}
+        """
+        Une image partagée par plusieurs graphiques (voies d'une capture d'oscilloscope)
+        est écrite une fois, dans « images », et désignée par « image_ref » ; les autres
+        restent dans leur graphique (fichier lisible par les versions précédentes).
+        """
+        shared = self.shared_images()
+        refs = {id(image): n for n, image in enumerate(shared)}
+        out = {"format": PROJECT_FORMAT, "name": self.name,
+               "manufacturer": self.manufacturer, "part_number": self.part_number,
+               "category": self.category, "notes": self.notes,
+               "plecs": self.plecs.to_dict(),
+               "graphs": [g.to_dict(refs.get(id(g.image)) if g.image is not None else None)
+                          for g in self.graphs],
+               "computed": [c.to_dict() for c in self.computed],
+               "tables": [t.to_dict() for t in self.tables]}
+        if shared:
+            out["images"] = [encode_array(image) for image in shared]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict) -> "Component":
         if data.get("format") != PROJECT_FORMAT:
             raise ValueError(f"format de projet inconnu : {data.get('format')!r}")
+        images = [decode_array(image) for image in data.get("images", [])]
         return cls(name=data.get("name", ""), manufacturer=data.get("manufacturer", ""),
                    part_number=data.get("part_number", ""), category=data.get("category", ""),
                    notes=data.get("notes", ""),
-                   graphs=[Graph.from_dict(g) for g in data.get("graphs", [])],
+                   graphs=[Graph.from_dict(g, images) for g in data.get("graphs", [])],
                    plecs=PlecsSettings.from_dict(data.get("plecs")),
                    computed=[signals.ComputedCurve.from_dict(c)
                              for c in data.get("computed", [])],

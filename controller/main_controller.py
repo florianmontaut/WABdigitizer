@@ -27,7 +27,7 @@ from model.parameters import Parameter, infer as infer_parameters, problems as p
 from model.parameters import incomplete as incomplete_curve, label_of as curve_label
 from model.parameters import fill_from_names
 from model.plecs import PlecsError
-from model import foster, plecs
+from model import foster, plecs, scope_session
 from controller.commands import (CalibrationCommand, InsertCommand, MaskCommand,
                                  PointsCommand, points_state, same_points)
 from controller.compare_controller import CompareController
@@ -46,6 +46,8 @@ from view.pdf_import_dialog import PdfImportDialog
 from view.points_dialog import PointsDialog
 
 from view.group_tree import GROUP_ROLE, ROLE          # noqa: E402  (arborescence)
+
+FOLDER_PREFIX = "dossier:"     # clé d'un dossier de l'arborescence (hors des GROUPS)
 
 MISSING_COLOR = "#e67e00"      # courbe à compléter : un paramètre variable sans valeur
 CLICK_TOLERANCE = 7          # pixels de l'écran
@@ -693,6 +695,46 @@ class MainController(QtCore.QObject):
         self.view.message(text, 10000)
         return True
 
+    def import_session(self, folder, numbers=None, choose=None, labels=None,
+                       ask=True) -> bool:
+        """
+        Séance TektroWizard -> un projet (sans fichier, à enregistrer) : un dossier de
+        l'arborescence par capture, un graphique par voie. numbers : numéros des captures
+        (toutes par défaut) ; choose / labels : voies retenues et leurs noms.
+        Captures lues en arrière-plan dans plusieurs fils (scope_session.read_captures).
+        """
+        if ask and not self._ask_discard():
+            return False
+        try:
+            session = scope_session.read_session(folder)
+        except ValueError as error:
+            self.view.error("Séance d'oscilloscope", str(error))
+            return False
+        entries = [e for e in session.entries if numbers is None or e.number in numbers]
+        if not entries:
+            self.view.message("Aucune capture choisie : rien n'est importé", 5000)
+            return False
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            read = scope_session.read_captures(
+                entries, lambda n, total, _r: self.view.message(
+                    f"Lecture des captures : {n} / {total}", 0))
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        component, warnings = scope_session.to_component(session, read, choose, labels)
+        if not component.graphs:
+            self.view.error("Séance d'oscilloscope", f"{session.name} : aucune voie lue")
+            return False
+        decimated = self._auto_decimate(component)
+        self.set_component(component, None)
+        self.set_dirty(True)                    # nouveau projet, pas encore enregistré
+        text = (f"{session.name} : {len(read)} capture(s), {len(component.graphs)} "
+                f"graphique(s)" + decimated)
+        if warnings:
+            text += f" ; {len(warnings)} point(s) à vérifier (notes du composant)"
+        self.view.message(text, 10000)
+        return True
+
     def paste_image(self):
         clipboard = QtWidgets.QApplication.clipboard()
         image = clipboard.image()
@@ -1011,12 +1053,29 @@ class MainController(QtCore.QObject):
         self.view.message("Table interp(x; ...) copiée", 3000)
 
     # ============================================================ arborescence
+    def foldered(self) -> bool:
+        """Arborescence par dossier (séance d'oscilloscope) plutôt que par groupe."""
+        return any(graph.folder for graph in self.component.graphs)
+
     def tree_layout(self) -> list:
-        """[(clé du groupe, [indices des graphiques])] : groupes non vides, ordre de GROUPS."""
+        """
+        [(clé du dossier, [indices des graphiques])] : groupes non vides, ordre de GROUPS ;
+        par dossier (Graph.folder), dans l'ordre des graphiques, s'il y en a.
+        """
         found = {}
+        if self.foldered():
+            for g, graph in enumerate(self.component.graphs):
+                found.setdefault(FOLDER_PREFIX + graph.folder, []).append(g)
+            return list(found.items())
         for g, graph in enumerate(self.component.graphs):
             found.setdefault(groups.group_of(graph), []).append(g)
         return [(key, found[key]) for key in groups.GROUPS if key in found]
+
+    @staticmethod
+    def folder_label(key: str) -> str:
+        if key.startswith(FOLDER_PREFIX):
+            return key[len(FOLDER_PREFIX):] or "Autres"
+        return groups.GROUPS[key]
 
     def tree_item(self, g: int):
         """Élément de l'arbre du graphique g (dans le dossier de son groupe)."""
@@ -1070,7 +1129,7 @@ class MainController(QtCore.QObject):
             self._tree_signature = signature
         current = None
         for r, (key, members) in enumerate(layout):
-            self._set_text(model.item(r), f"{groups.GROUPS[key]}  ({len(members)})")
+            self._set_text(model.item(r), f"{self.folder_label(key)}  ({len(members)})")
         for g, graph in enumerate(graphs):
             item = self._graph_items[g]
             self._set_text(item, graph.name + ("" if graph.calibrated else "  (non calibré)"))
