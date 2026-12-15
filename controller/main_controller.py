@@ -620,7 +620,7 @@ class MainController(QtCore.QObject):
         self._remember_dir(path)
         array = qimage_to_array(image)
         if self._scope_wanted(array):
-            self.import_scope(array, pathlib.Path(path).name)
+            self.import_scope(array, pathlib.Path(path).name, state=scope.session_state(path))
             return
         self.add_image(array, pathlib.Path(path).stem, str(path))
 
@@ -648,19 +648,21 @@ class MainController(QtCore.QObject):
             self.view.error("Capture d'oscilloscope", f"Impossible de lire {path}")
             return
         self._remember_dir(path)
-        self.import_scope(qimage_to_array(image), pathlib.Path(path).name, ask=False)
+        self.import_scope(qimage_to_array(image), pathlib.Path(path).name, ask=False,
+                          state=scope.session_state(path))
 
-    def import_scope(self, array, name="capture", choose=None, ask=True) -> bool:
+    def import_scope(self, array, name="capture", choose=None, ask=True, state=None) -> bool:
         """
         Capture d'écran Tektronix -> nouveau composant (sans fichier, à enregistrer) : un
         graphique par voie, calibré ; voies choisies dans ScopeImportDialog (sans écran, ou
         choose donné : ces voies, sinon toutes). Avertissements dans les notes.
+        state : réglages GPIB de la capture (séance TektroWizard, scope.session_state).
         """
         if ask and not self._ask_discard():
             return False
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         try:
-            capture = scope.read_capture(array)
+            capture = scope.read_capture(array, state)
         except ValueError as error:
             self.view.error("Capture d'oscilloscope", f"{name} : {error}")
             return False

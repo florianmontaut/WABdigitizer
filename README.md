@@ -283,7 +283,7 @@ tests) ; sans eux, la commande est grisée. Depuis Python :
 ## Importer une capture d'oscilloscope (Tektronix)
 
 Fichier › **Importer une capture d'oscilloscope...** (`Ctrl+Shift+T`) : écran sauvegardé
-par un oscilloscope Tektronix (MSO / MDO, PNG). Une capture glissée ou collée (`Ctrl+V`)
+par un oscilloscope Tektronix (MSO / MDO, DPO7000 sous TekScope 10.5, PNG). Une capture glissée ou collée (`Ctrl+V`)
 est aussi reconnue : l'application propose de la numériser plutôt que de l'ajouter comme
 image. Sans moteur d'OCR, en une seconde environ :
 
@@ -306,6 +306,13 @@ base de temps (modifiable) et l'aperçu des tracés lus sur la capture. Résulta
 valeur dans l'unité de la voie) ; mesures de l'écran et points à vérifier dans les notes.
 Courbes superposées (même niveau, même allure) : à reprendre à la main (pinceau, Suivre la
 courbe, Séparer). Voies REF / MATH : pas encore.
+
+**Séance TektroWizard** : une capture prise dans le dossier d'une séance de TektroWizard
+(avec son `index.json`) est calibrée d'après les réglages lus en GPIB au moment de la
+capture, prioritaires sur l'écran : échelles, zéros (même cachés ou rognés au bord de la
+grille), unités, noms donnés aux voies sur l'oscilloscope, base de temps, bornes de la vue
+zoomée (séances récentes ; sinon lues à l'écran, à vérifier). L'image ne sert plus qu'aux
+tracés.
 
 ## Calculs entre signaux
 

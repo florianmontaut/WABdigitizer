@@ -3,7 +3,10 @@ Relève la police de l'écran Tektronix sur des captures dont on connaît les te
 panneau, et l'enregistre dans ressources/fonts/tektronix.npz (lue par model/scope.py).
 
     python tools/tektronix_font.py simple.png zoom.png
+    python tools/tektronix_font.py --add 0001_13h09m54.104s.png ...
 
+--add : complète la table existante (modèles gardés, nouveaux ajoutés jusqu'à KEEP par
+caractère) au lieu de la refaire : les captures d'une première table ne sont pas versionnées.
 Les captures ne sont pas versionnées (fichiers du service) : la table produite, elle, l'est.
 Textes attendus : TRUTH, par capture (nom de fichier sans extension) -> {(ligne, colonne)
 du mot dans le panneau : texte}. Positions = celles que donne scope.read_panel (bord haut
@@ -93,6 +96,28 @@ TRUTH = {
         (667, 66): "200v/div", (667, 181): "1MΩ", (688, 66): "200V/div", (688, 181): "1MΩ",
         (709, 66): "10.0A/div", (709, 181): "50Ω", (709, 787): "Auto",
     },
+    # DPO7054C (TekScope 10.5), séance TektroWizard 2026-12-15_130946 : le « m » de
+    # « ms » manquait (lu « n ») ; captures 0003, 0005, 0008 gardées pour la validation
+    "0001_13h09m54.104s": {(644, 788): "100.0ms/div"},
+    "0002_13h10m30.734s": {
+        (514, 788): "100.0ms/div",
+        **{(r, 396): "5.0ms" for r in (514, 538, 559, 580)},
+        **{(r, 451): "-202.5ms" for r in (514, 538, 559, 580)},
+    },
+    "0006_13h12m10.192s": {
+        (644, 788): "50.0ms/div20.0MS/s", (644, 938): "50.0ns/pt",
+        (644, 451): "-55.5ms-5.5ms",
+        **{(r, 396): "5.0ms" for r in (644, 668, 689, 710)},
+        **{(r, 451): "-55.5ms" for r in (668, 689, 710)},
+        **{(r, 501): "-5.5ms" for r in (668, 689, 710)},
+    },
+    "0009_13h13m14.368s": {
+        (644, 788): "50.0ms/div20.0MS/s", (644, 938): "50.0ns/pt",
+        (644, 451): "-30.7ms-20.7ms",
+        **{(r, 396): "1.0ms" for r in (644, 668, 689, 710)},
+        **{(r, 451): "-30.7ms" for r in (668, 689, 710)},
+        **{(r, 501): "-20.7ms" for r in (668, 689, 710)},
+    },
 }
 
 
@@ -146,13 +171,35 @@ def distinct(glyphs) -> list:
     return kept
 
 
-def main(paths):
-    samples = {c: distinct(gs) for c, gs in harvest(paths).items()}
+class _Model:
+    """Modèle déjà dans la table (mêmes champs qu'un caractère de labelread)."""
+
+    def __init__(self, ink, ratio, height):
+        self.ink, self.ratio, self.height = ink, ratio, height
+
+
+def existing(path) -> dict:
+    """Modèles de la table enregistrée, par caractère."""
+    data = np.load(path)
+    out = {}
+    for c, ink, ratio, height in zip(data["names"], data["inks"], data["ratios"],
+                                     data["heights"]):
+        out.setdefault(str(c), []).append(_Model(ink, ratio, height))
+    return out
+
+
+def main(paths, add=False):
+    out = ROOT / "ressources" / "fonts" / "tektronix.npz"
+    found = harvest(paths)
+    if add:
+        old = existing(out)
+        samples = {c: distinct(old.get(c, []) + found.get(c, [])) for c in set(old) | set(found)}
+    else:
+        samples = {c: distinct(gs) for c, gs in found.items()}
     names = [c for c in sorted(samples) for _ in samples[c]]
     inks = np.array([g.ink for c in sorted(samples) for g in samples[c]])
     ratios = np.array([g.ratio for c in sorted(samples) for g in samples[c]])
     heights = np.array([g.height for c in sorted(samples) for g in samples[c]])
-    out = ROOT / "ressources" / "fonts" / "tektronix.npz"
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out, names=np.array(names), inks=inks, ratios=ratios, heights=heights,
                         glyph=np.array(plotimage.GLYPH))
@@ -161,4 +208,5 @@ def main(paths):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    args = sys.argv[1:]
+    main([a for a in args if a != "--add"], add="--add" in args)

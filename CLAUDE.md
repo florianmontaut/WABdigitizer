@@ -210,6 +210,17 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     voie sur la même image, `channel_calibration` (orthonormée : bords de la grille en
     temps, zéro et 5 divisions en valeur) ; `looks_like_capture` (cadre orange + grille).
     Voies REF / MATH : à faire.
+    DPO7000 (TekScope 10.5, même disposition) : ligne centrale souvent cachée par les
+    tracés -> grille aussi trouvée par bords haut et bas (10 divisions) ; « m » ajouté à
+    la police (`tools/tektronix_font.py --add`, séance DPO de TektroWizard ; il était lu
+    « n ») ; borne de droite du zoom tronquée (« -152… ») déduite d'une base de temps
+    standard. Réglages GPIB de TektroWizard (`session_state(png)` : « oscilloscope » de sa
+    ligne dans le `index.json` du dossier) -> `read_capture(image, state)` /
+    `_apply_state` : échelle, unité, nom (`ScopeChannel.label`), zéro (`zero_div`, voie
+    agrandie dans le zoom exceptée), base de temps (`t_left` / `t_right`, vue zoomée :
+    `zoom`) prioritaires sur l'écran ; `import_scope(state=)`, passé par `open_scope` et
+    `add_image_file`. Séance réelle du DPO7054C (non versionnée) : `test_seance_dpo7054`,
+    dossier `TEKTRO_SESSION` ou `tests/captures_DPO/2026-12-15_130946`, sinon ignoré.
   - `signals.py` (branche `tektronix`, O5) : calculs entre signaux sur les courbes d'un
     composant (temps en abscisse), moteur de formules (`SignalInterpreter` : `deriv`,
     `integ` (cumulée ou entre t1 et t2), `mean`, `rms`, `pkpk`, `movavg` ; `t` / `time`).

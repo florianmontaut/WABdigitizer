@@ -82,6 +82,7 @@ class ScopeChannel:
     color: tuple
     scale: float | None = None         # unités par division
     unit: str = ""                     # « V », « A »
+    label: str = ""                    # nom donné sur l'oscilloscope (réglages GPIB)
     zero_y: float | None = None        # ligne du zéro, pixels
     div_y: float = 1.0                 # hauteur d'une division, pixels
     pixels: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))  # médiane par colonne
@@ -202,6 +203,8 @@ def find_graticules(rgb, screen) -> list:
     Grilles de l'écran, de haut en bas. Un bord haut et la ligne centrale (traits gris
     pleine largeur) distants de 5 divisions donnent une grille de 10 divisions ; les
     lignes de division en pointillés la confirment. Le bord bas peut être caché (cadre).
+    Ligne centrale cachée par les tracés (DPO7000, voies centrées) : bord haut et bord
+    bas distants de 10 divisions.
     Bords gauche et droit : colonnes les plus fournies en gris aux deux extrémités.
     """
     sx0, sy0, sx1, sy1 = screen
@@ -215,20 +218,25 @@ def find_graticules(rgb, screen) -> list:
     right = W - W // 4 + int(np.argmax(cols[W - W // 4:]))
     full = _full_rows(neutral[:, left:right + 1])
     counts = neutral[:, left:right + 1].sum(axis=1)
+
+    def dotted(top, div) -> int:
+        """Lignes de division (pointillés) présentes aux positions attendues."""
+        rows = [int(round(top + k * div)) for k in range(1, 10) if k != 5]
+        return sum(counts[max(r - 1, 0):r + 2].max() >= 0.04 * (right - left)
+                   for r in rows if r < H)
+
     found = []
     for i, top in enumerate(full):
-        for center in full[i + 1:]:
-            div = (center - top) / 5
-            bottom = center + 5 * div
-            if div < 4 or bottom > H + 2:
+        for other in full[i + 1:]:
+            for parts in (5, 10):           # ligne centrale, sinon bord bas
+                div = (other - top) / parts
+                bottom = top + 10 * div
+                if div >= 4 and bottom <= H + 2 and dotted(top, div) >= 6:
+                    found.append((top, bottom))
+                    break
+            else:
                 continue
-            # lignes de division (pointillés) aux positions attendues
-            rows = [int(round(top + k * div)) for k in range(1, 10) if k != 5]
-            dotted = sum(counts[max(r - 1, 0):r + 2].max() >= 0.04 * (right - left)
-                         for r in rows if r < H)
-            if dotted >= 6:
-                found.append((top, bottom))
-                break
+            break
     out, last = [], -1.0
     for top, bottom in sorted(found):
         if top >= last - 1:                 # grilles disjointes, de haut en bas
@@ -647,8 +655,18 @@ def _hidden_zero(channel, zeros, capture):
 
 def _zoom_axis(capture, zoom_rows):
     """Vue zoomée : base de temps et bornes lues (« 10.0µs −38.0µs 62.0µs »), cohérence."""
-    triples = [tuple(t[0] for t in times[-3:]) for _, times in zoom_rows.values()]
+    triples = [tuple(t[0] for t in times[-3:]) for _, times in zoom_rows.values()
+               if len(times) >= 3]
     g = capture.graticule
+    if not triples:
+        # borne de droite tronquée : déduite d'une base de temps standard
+        pairs = [tuple(t[0] for t in times[:2]) for _, times in zoom_rows.values()]
+        pairs = [(tdiv, start) for tdiv, start in pairs if _standard(tdiv)]
+        if pairs:
+            tdiv, start = max(set(pairs), key=pairs.count)
+            triples = [(tdiv, start, start + DIVISIONS * tdiv)]
+            capture.warnings.append("borne de droite de la vue zoomée non lue, déduite de la "
+                                    "base de temps : à vérifier")
     if not triples:
         capture.warnings.append("réglages de la vue zoomée non lus : à saisir")
         capture.t0_x = g.x0
@@ -680,10 +698,74 @@ def _check(capture, channels):
                                "l'écran : à vérifier")
 
 
-def read_capture(image) -> ScopeCapture:
+def _apply_state(capture, channels, state) -> set:
+    """
+    Réglages lus en GPIB (TektroWizard, « oscilloscope » d'une capture de index.json) :
+    échelles, unités, noms, base de temps, prioritaires sur la lecture de l'écran. Rend
+    les voies dont le zéro est connu (zero_div : divisions au-dessus du centre).
+    Vue zoomée : bornes de la vue (« zoom » t_left / t_right) si elles ont été lues.
+    """
+    g = capture.graticule
+    known = set()
+    for name, gp in (state.get("channels") or {}).items():
+        if not gp.get("displayed") or name not in CHANNEL_COLORS:
+            continue
+        ch = channels.setdefault(name, ScopeChannel(name, CHANNEL_COLORS[name]))
+        if gp.get("scale"):
+            ch.scale = float(gp["scale"])
+        if gp.get("unit"):
+            ch.unit = str(gp["unit"])
+        ch.label = str(gp.get("label") or "")
+        zoom_factor = float(gp.get("zoom_scale") or 1.0)
+        zoom_shift = float(gp.get("zoom_position") or 0.0)
+        if capture.zoomed and (zoom_factor != 1.0 or zoom_shift != 0.0):
+            ch.warnings.append("vue zoomée agrandie verticalement : échelle et zéro lus à "
+                               "l'écran")
+        elif gp.get("zero_div") is not None:
+            ch.zero_y = (g.y0 + g.y1) / 2 - float(gp["zero_div"]) * g.div_y
+            known.add(name)
+    if capture.zoomed:
+        view = state.get("zoom") or {}
+    else:
+        view = state.get("horizontal") or {}
+    if view.get("t_left") is not None and view.get("t_right") is not None:
+        t0, t1 = float(view["t_left"]), float(view["t_right"])
+        capture.time_per_div = (t1 - t0) / DIVISIONS
+        capture.t0_x = g.x0 - t0 / capture.time_per_div * g.div_x
+        if capture.zoomed:
+            capture.zoom_window = (t0, t1)
+    elif capture.zoomed:
+        capture.warnings.append("bornes de la vue zoomée absentes des réglages GPIB : lues à "
+                                "l'écran, à vérifier")
+    return known
+
+
+def session_state(path) -> dict | None:
+    """
+    Réglages GPIB d'une capture d'une séance TektroWizard : « oscilloscope » de sa ligne
+    dans le index.json de son dossier ; None hors séance ou sans réglages.
+    """
+    import json
+    import pathlib
+    path = pathlib.Path(path)
+    try:
+        index = json.loads((path.parent / "index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(index, dict) or index.get("application") != "TektroWizard":
+        return None
+    for entry in index.get("captures") or []:
+        if isinstance(entry, dict) and entry.get("fichier") == path.name:
+            state = entry.get("oscilloscope")
+            return state if isinstance(state, dict) and state else None
+    return None
+
+
+def read_capture(image, state: dict | None = None) -> ScopeCapture:
     """
     Capture d'écran Tektronix -> ScopeCapture : grille (la vue zoomée si deux grilles),
     échelles et zéros des voies, axe des temps, tracés, mesures (contrôle), avertissements.
+    state : réglages lus en GPIB (TektroWizard), prioritaires sur l'écran (_apply_state).
     ValueError si aucune grille n'est trouvée.
     """
     rgb = np.ascontiguousarray(np.asarray(image)[:, :, :3])
@@ -710,7 +792,9 @@ def read_capture(image) -> ScopeCapture:
         elif per_div and box[0] < half:   # « C1 200V/div 1MΩ … »
             ch = channels.setdefault(name, ScopeChannel(name, CHANNEL_COLORS[name]))
             ch.scale, ch.unit = per_div[0][0], per_div[0][1]
-        elif len(times) >= 3:             # « Z1C1 200V 10.0µs −38.0µs 62.0µs »
+        elif len(times) >= 3 or (len(times) == 2 and len(quantities) > 2):
+            # « Z1C1 200V 10.0µs −38.0µs 62.0µs » ; borne de droite parfois tronquée
+            # (DPO7000 : « -152… ») : base de temps et borne de gauche seules
             zoom_rows[name] = (quantities, times)
         elif len(quantities) == 1 and not per_div:   # curseur « V1 830.16V »
             capture.cursors.append((name, quantities[0][0], quantities[0][1]))
@@ -729,6 +813,7 @@ def read_capture(image) -> ScopeCapture:
         if capture.t0_x is None:
             capture.warnings.append("repère de déclenchement introuvable : t = 0 au bord gauche")
             capture.t0_x = graticule.x0
+    known = _apply_state(capture, channels, state) if state else set()
     if capture.time_per_div is None:
         capture.warnings.append("base de temps non lue : à saisir")
     # zéros, puis tracés (sans les pastilles de zéro, les noms de voies, les curseurs)
@@ -754,7 +839,8 @@ def read_capture(image) -> ScopeCapture:
     hidden = []
     for name, ch in channels.items():
         ch.div_y = graticule.div_y
-        ch.zero_y = zeros.get(name)
+        if name not in known:
+            ch.zero_y = zeros.get(name)
         if ch.zero_y is None:
             hidden.append(ch)
     for ch in hidden:                       # zéro caché : d'abord un tracé provisoire
@@ -792,6 +878,17 @@ def channel_calibration(capture: ScopeCapture, channel: ScopeChannel):
                            y2=float(channel.scale * step / g.div_y))
 
 
+def time_text(seconds) -> str:
+    """Durée avec le préfixe qui convient : « 5 ms », « -38 µs », « 0 s »."""
+    value = abs(float(seconds))
+    for factor, prefix in ((1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n")):
+        if value >= factor * 0.9999:
+            break
+    if value == 0:
+        factor, prefix = 1.0, ""
+    return f"{float(seconds) / factor:.4g} {prefix}s"
+
+
 def to_component(capture: ScopeCapture, image, name: str = "Capture d'oscilloscope",
                  source: str = "", choose=None, labels=None) -> tuple:
     """
@@ -807,7 +904,7 @@ def to_component(capture: ScopeCapture, image, name: str = "Capture d'oscillosco
     for ch in capture.channels:
         if choose is not None and ch.name not in choose:
             continue
-        label = labels.get(ch.name) or ch.name
+        label = labels.get(ch.name) or ch.label or ch.name
         graph = Graph(name=label, image=np.ascontiguousarray(np.asarray(image)[:, :, :3]),
                       source=source)
         graph.x_axis = Axis("t", "s")
@@ -822,11 +919,11 @@ def to_component(capture: ScopeCapture, image, name: str = "Capture d'oscillosco
         graph.datasets = [dataset]          # après la calibration : ordre gardé
         component.graphs.append(graph)
         warnings += [f"{label} : {w}" for w in ch.warnings]
-    zoom = (f", vue zoomée de {capture.zoom_window[0] * 1e6:g} à {capture.zoom_window[1] * 1e6:g} µs"
-            if capture.zoom_window else "")
+    zoom = (f", vue zoomée de {time_text(capture.zoom_window[0])} à "
+            f"{time_text(capture.zoom_window[1])}" if capture.zoom_window else "")
     lines = [f"Capture d'oscilloscope{' ' + source if source else ''} : "
              f"{len(component.graphs)} voie(s), "
-             f"{(capture.time_per_div or 0) * 1e6:g} µs/div{zoom}."]
+             f"{time_text(capture.time_per_div or 0)}/div{zoom}."]
     if capture.measurements:
         lines.append("Mesures de l'écran : " + " ; ".join(
             f"{n} {k} {v:g} {u}" for n, k, v, u in capture.measurements))

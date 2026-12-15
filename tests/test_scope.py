@@ -167,3 +167,112 @@ def test_vue_zoomee_bornes_coherentes():
 def test_pas_d_oscilloscope():
     with pytest.raises(ValueError):
         scope.read_capture(np.full((300, 400, 3), 255, np.uint8))
+
+
+# ================================================================ DPO7000 et TektroWizard
+def test_grille_sans_ligne_centrale():
+    """DPO7000 : la ligne centrale cachée par les tracés ; bords haut et bas suffisent."""
+    img = capture()
+    img[Y0 + 5 * DY, X0 + 1:X0 + 10 * DX] = 0
+    img[Y0 + 10 * DY, X0:X0 + 10 * DX + 1] = (49, 46, 40)   # bord bas plein
+    (g,) = scope.find_graticules(img, scope.screen_box(img))
+    assert (g.x0, g.x1) == (X0, X0 + 10 * DX)
+    assert g.y0 == pytest.approx(Y0, abs=1) and g.y1 == pytest.approx(Y0 + 10 * DY, abs=1)
+
+
+STATE = {   # réglages GPIB (TektroWizard) de la capture synthétique, échelles changées
+    "horizontal": {"scale": 2e-4, "position": 20.0, "t_left": -4e-4, "t_right": 1.6e-3},
+    "channels": {
+        "CH1": {"displayed": True, "scale": 50.0, "zero_div": (Y0 + 5 * DY - 420) / DY, "unit": "V", "label": "V_HT"},
+        "CH2": {"displayed": True, "scale": 5.0, "zero_div": (Y0 + 5 * DY - 470) / DY,
+                "unit": "A", "label": None},
+        "CH3": {"displayed": False, "scale": 1.0, "zero_div": 0.0},
+    },
+}
+
+
+def test_reglages_gpib_prioritaires(panel):
+    cap = scope.read_capture(capture(), STATE)
+    ch1, ch2 = cap.channels                             # CH3 non affichée : écartée
+    assert (ch1.scale, ch1.unit, ch1.label) == (50.0, "V", "V_HT")
+    assert (ch2.scale, ch2.unit, ch2.label) == (5.0, "A", "")
+    g = cap.graticule
+    assert ch1.zero_y == pytest.approx(420, abs=0.6)
+    assert cap.time_per_div == pytest.approx(2e-4)
+    assert cap.times([g.x0, g.x1]) == pytest.approx([-4e-4, 1.6e-3])
+    component, _ = scope.to_component(cap, capture())
+    assert [gr.name for gr in component.graphs] == ["V_HT", "CH2"]
+
+
+def test_durees_ecrites():
+    assert scope.time_text(5e-3) == "5 ms" and scope.time_text(-38e-6) == "-38 µs"
+    assert scope.time_text(0) == "0 s" and scope.time_text(-0.2025) == "-202.5 ms"
+    assert scope.time_text(2) == "2 s" and scope.time_text(1e-9) == "1 ns"
+
+
+def test_zoom_borne_droite_tronquee():
+    g = scope.Graticule(16, 144, 1016, 624)
+    cap = scope.ScopeCapture(g, zoomed=True)
+    rows = {"CH1": ([], [(5e-3, "s", ""), (-202.5e-3, "s", "")])}
+    scope._zoom_axis(cap, rows)
+    assert cap.zoom_window == pytest.approx((-202.5e-3, -152.5e-3))
+    assert any("borne de droite" in w for w in cap.warnings)
+
+
+def test_zoom_par_les_reglages():
+    """Vue zoomée : bornes de « zoom » (TektroWizard) si elles ont été lues."""
+    g = scope.Graticule(16, 144, 1016, 624)
+    cap = scope.ScopeCapture(g, zoomed=True)
+    state = dict(STATE, zoom={"state": "1", "scale": 2.5e-4, "t_left": -26.24e-3,
+                              "t_right": -23.74e-3})
+    scope._apply_state(cap, {}, state)
+    assert cap.time_per_div == pytest.approx(2.5e-4)
+    assert cap.zoom_window == pytest.approx((-26.24e-3, -23.74e-3))
+    cap = scope.ScopeCapture(g, zoomed=True)
+    scope._apply_state(cap, {}, STATE)
+    assert cap.time_per_div is None and any("zoomée" in w for w in cap.warnings)
+
+
+def test_reglages_d_une_seance(tmp_path):
+    import json
+    index = {"application": "TektroWizard", "captures": [
+        {"fichier": "0001_a.png", "oscilloscope": STATE}, {"fichier": "0002_b.png"}]}
+    (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    assert scope.session_state(tmp_path / "0001_a.png") == json.loads(json.dumps(STATE))
+    assert scope.session_state(tmp_path / "0002_b.png") is None
+    assert scope.session_state(tmp_path / "autre.png") is None
+    assert scope.session_state(tmp_path / "sous" / "0001_a.png") is None
+
+
+def _dpo_session():
+    """Séance réelle du DPO7054C (fichiers de l'utilisateur, non versionnés) : dossier
+    donné par TEKTRO_SESSION, sinon tests/captures_DPO/2026-12-15_130946."""
+    import os
+    import pathlib
+    folder = pathlib.Path(os.environ.get("TEKTRO_SESSION") or
+                          pathlib.Path(__file__).parent / "captures_DPO" / "2026-12-15_130946")
+    if not (folder / "index.json").is_file():
+        pytest.skip("séance DPO7054C absente")
+    return folder
+
+
+def test_seance_dpo7054():
+    """Les 9 captures : grille trouvée, base de temps lue à l'écran (« ms ») = GPIB."""
+    import json
+    from PIL import Image
+    folder = _dpo_session()
+    index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+    for entry in index["captures"]:
+        rgb = np.asarray(Image.open(folder / entry["fichier"]).convert("RGB"))
+        state = entry["oscilloscope"]
+        cap = scope.read_capture(rgb)
+        if not cap.zoomed:
+            assert cap.time_per_div == pytest.approx(state["horizontal"]["scale"])
+        else:
+            assert cap.zoom_window is not None
+            assert state["horizontal"]["t_left"] <= cap.zoom_window[0] < cap.zoom_window[1] \
+                <= state["horizontal"]["t_right"]
+        cap = scope.read_capture(rgb, scope.session_state(folder / entry["fichier"]))
+        assert [ch.label for ch in cap.channels] == ["V_HT", "V_PH1_N", "I_PH1", "V_CR19"]
+        for ch in cap.channels:
+            assert ch.ready and len(ch.pixels) > 700

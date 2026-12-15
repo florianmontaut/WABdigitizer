@@ -64,7 +64,7 @@ class ScopeImportDialog(QtWidgets.QDialog):
             check.setCheckState(QtCore.Qt.CheckState.Checked if len(ch.pixels)
                                 else QtCore.Qt.CheckState.Unchecked)
             table.setItem(row, 0, check)
-            cells = {1: (ch.name, fixed), NAME: (ch.name, editable),
+            cells = {1: (ch.name, fixed), NAME: (ch.label or ch.name, editable),
                      SCALE: (format_value(ch.scale) if ch.scale else "", editable),
                      UNIT: (ch.unit, editable), 5: (str(len(ch.pixels)), fixed),
                      6: (str(len(ch.warnings)) if ch.warnings else "", fixed)}
