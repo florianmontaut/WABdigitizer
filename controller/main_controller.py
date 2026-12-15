@@ -1093,7 +1093,9 @@ class MainController(QtCore.QObject):
         tree, model = self.view.tree, self.tree_model
         graphs = self.component.graphs
         layout = self.tree_layout()
-        signature = tuple((key, tuple((g, len(graphs[g].datasets)) for g in members))
+        flat = self._flat_graphs()
+        signature = tuple((key, tuple((g, len(graphs[g].datasets), g in flat)
+                                      for g in members))
                           for key, members in layout)
         same = signature == self._tree_signature and model.rowCount() == len(layout)
         if not same:
@@ -1114,6 +1116,15 @@ class MainController(QtCore.QObject):
                 folder.setFont(font)
                 model.invisibleRootItem().appendRow(folder)
                 for g in members:
+                    if g in flat:           # courbe seule, directement dans le dossier
+                        item = QtGui.QStandardItem()
+                        item.setData((g, 0), ROLE)
+                        item.setData(key, GROUP_ROLE)
+                        item.setCheckable(True)
+                        item.setFlags(item.flags() & ~Flag.ItemIsDragEnabled)
+                        folder.appendRow(item)
+                        self._graph_items[g] = item
+                        continue
                     item = QtGui.QStandardItem(theme.icon("image"), "")
                     item.setData((g, None), ROLE)
                     item.setData(key, GROUP_ROLE)
@@ -1129,9 +1140,17 @@ class MainController(QtCore.QObject):
             self._tree_signature = signature
         current = None
         for r, (key, members) in enumerate(layout):
-            self._set_text(model.item(r), f"{self.folder_label(key)}  ({len(members)})")
+            text = f"{self.folder_label(key)}  ({len(members)})"
+            self._set_text(model.item(r), text)
+            if model.item(r).toolTip() != text:
+                model.item(r).setToolTip(text)     # libellé complet (panneau étroit)
         for g, graph in enumerate(graphs):
             item = self._graph_items[g]
+            if g in flat:
+                self._fill_curve_item(item, graph, graph.datasets[0], flat=True)
+                if g == self.graph_index:
+                    current = item
+                continue
             self._set_text(item, graph.name + ("" if graph.calibrated else "  (non calibré)"))
             tip = groups.summary(graph)
             if item.toolTip() != tip:
@@ -1140,20 +1159,7 @@ class MainController(QtCore.QObject):
                 current = item
             for d, dataset in enumerate(graph.datasets):
                 child = item.child(d)
-                self._set_text(child, curve_label(graph, dataset) + f"  ({len(dataset)})")
-                if child.toolTip() != dataset.condition:
-                    child.setToolTip(dataset.condition)
-                brush = QtGui.QBrush(QtGui.QColor(MISSING_COLOR)) \
-                    if incomplete_curve(graph, dataset) else None
-                if child.data(QtCore.Qt.ItemDataRole.ForegroundRole) != brush:
-                    child.setData(brush, QtCore.Qt.ItemDataRole.ForegroundRole)
-                state = (QtCore.Qt.CheckState.Checked if dataset.visible
-                         else QtCore.Qt.CheckState.Unchecked)
-                if child.checkState() != state:
-                    child.setCheckState(state)
-                color = QtGui.QColor(dataset.color)
-                if child.data(QtCore.Qt.ItemDataRole.DecorationRole) != color:
-                    child.setData(color, QtCore.Qt.ItemDataRole.DecorationRole)
+                self._fill_curve_item(child, graph, dataset)
                 if g == self.graph_index and d == self.dataset_index:
                     current = child
         if not same:
@@ -1170,6 +1176,42 @@ class MainController(QtCore.QObject):
             selection.setCurrentIndex(current.index(),
                                       QtCore.QItemSelectionModel.SelectionFlag.ClearAndSelect)
         self._loading = False
+
+    def _flat_graphs(self) -> set:
+        """
+        Graphiques montrés par leur seule courbe, directement dans leur dossier (séance
+        d'oscilloscope : une voie par graphique, sinon « 0002 V_HT › V_HT »).
+        """
+        if not self.foldered():
+            return set()
+        return {g for g, graph in enumerate(self.component.graphs) if len(graph.datasets) == 1}
+
+    @staticmethod
+    def _curve_text(graph, dataset, flat=False) -> str:
+        label = curve_label(graph, dataset)
+        if flat:
+            label = graph.name if graph.name.endswith(label) else f"{graph.name} · {label}"
+            if not graph.calibrated:
+                label += "  (non calibré)"
+        return label + f"  ({len(dataset)})"
+
+    def _fill_curve_item(self, item, graph, dataset, flat=False):
+        """Texte, infobulle, couleur, case à cocher d'une courbe de l'arborescence."""
+        self._set_text(item, self._curve_text(graph, dataset, flat))
+        tip = dataset.condition or (groups.summary(graph) if flat else "")
+        if item.toolTip() != tip:
+            item.setToolTip(tip)
+        brush = QtGui.QBrush(QtGui.QColor(MISSING_COLOR)) \
+            if incomplete_curve(graph, dataset) else None
+        if item.data(QtCore.Qt.ItemDataRole.ForegroundRole) != brush:
+            item.setData(brush, QtCore.Qt.ItemDataRole.ForegroundRole)
+        state = (QtCore.Qt.CheckState.Checked if dataset.visible
+                 else QtCore.Qt.CheckState.Unchecked)
+        if item.checkState() != state:
+            item.setCheckState(state)
+        color = QtGui.QColor(dataset.color)
+        if item.data(QtCore.Qt.ItemDataRole.DecorationRole) != color:
+            item.setData(color, QtCore.Qt.ItemDataRole.DecorationRole)
 
     @staticmethod
     def _set_text(item, text):
@@ -2380,13 +2422,17 @@ class MainController(QtCore.QObject):
 
     def _update_tree_counts(self):
         self._loading = True
+        flat = self._flat_graphs()
         for g, item in self._graph_items.items():
             if g >= len(self.component.graphs):
                 continue
             graph = self.component.graphs[g]
+            if g in flat:
+                item.setText(self._curve_text(graph, graph.datasets[0], flat=True))
+                continue
             for d in range(min(item.rowCount(), len(graph.datasets))):
                 dataset = graph.datasets[d]
-                item.child(d).setText(curve_label(graph, dataset) + f"  ({len(dataset)})")
+                item.child(d).setText(self._curve_text(graph, dataset))
         self._loading = False
 
     def refresh_calibration_markers(self):

@@ -57,7 +57,9 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     restent dans leur graphique. Les images ne sont jamais modifiées en place : à garder.
     `Graph.folder` : dossier de l'arborescence ; un projet qui en a est rangé par dossier
     (`MainController.foldered`, clés `FOLDER_PREFIX`, glisser vers un dossier sans effet)
-    au lieu des groupes.
+    au lieu des groupes ; un graphique à une seule courbe y est montré par sa courbe,
+    directement dans le dossier (`_flat_graphs`, élément de rôle (g, 0), `_fill_curve_item`),
+    libellé complet du dossier en infobulle.
   - `export.py` : CSV, grille commune, `interp(...)`, fiche « ParamDigitizer component v1 ».
   - `plecs.py` : description thermique PLECS (XML « SemiconductorLibrary » 1.1). Rôle
     par graphique (`Graph.plecs_role`), Tj / tension par courbe, réglages dans
@@ -236,7 +238,7 @@ MaskPainter.py, extracteurs) : algorithmes conservés, repères d'image simplifi
     `read_captures(entrées, progress, cancel)` (`WORKERS` = 4 fils, ordre gardé, erreur
     gardée dans `ReadCapture.error`), `to_component(session, lues, choose, labels)` :
     graphiques « 0002 V_HT », courbe « V_HT », `Graph.folder` = `folder_name`
-    (« 0002 · 13:10:30 · manuelle · zoom 5 ms/div »), notes par capture.
+    (« 0002 · 13:10:30 · man. · zoom 5 ms/div »), notes par capture.
     `MainController.import_session(dossier, numbers, choose, labels)` (sans fenêtre pour
     l'instant). Séance réelle (9 captures) : 6,6 s, projet de 2,7 Mo.
   - `signals.py` (branche `tektronix`, O5) : calculs entre signaux sur les courbes d'un

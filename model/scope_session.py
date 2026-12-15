@@ -23,7 +23,7 @@ from . import scope
 
 APPLICATION = "TektroWizard"
 WORKERS = 4                 # numpy et scipy libèrent le verrou (voir pdfimport)
-ORIGINS = {"declenchement": "déclenchement", "manuelle": "manuelle"}
+ORIGINS = {"declenchement": "décl.", "manuelle": "man."}   # abrégées (arborescence)
 
 
 @dataclass
@@ -176,7 +176,7 @@ def read_captures(entries, progress=None, cancel=None, workers: int = WORKERS) -
 
 
 def folder_name(entry: SessionEntry, capture: scope.ScopeCapture | None) -> str:
-    """« 0002 · 13:10:30 · manuelle · zoom 5 ms/div »."""
+    """« 0002 · 13:10:30 · man. · zoom 5 ms/div »."""
     parts = [f"{entry.number:04d}"]
     if entry.when is not None:
         parts.append(f"{entry.when:%H:%M:%S}")

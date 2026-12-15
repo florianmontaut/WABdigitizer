@@ -75,7 +75,7 @@ def test_un_projet_pour_la_seance(tmp_path, panel):
     assert [g.datasets[0].name for g in component.graphs[:2]] == ["V_HT", "I_PH1"]
     folders = [g.folder for g in component.graphs]
     assert folders[0] == folders[1] != folders[2]
-    assert folders[2].startswith("0002 · 13:10:02 · manuelle")
+    assert folders[2].startswith("0002 · 13:10:02 · man.")
     assert component.graphs[0].image is component.graphs[1].image   # image partagée
     assert any("0003_" in w for w in warnings) and "[0003]" in component.notes
     assert all(g.calibrated for g in component.graphs)
@@ -112,6 +112,7 @@ def test_image_seule_reste_dans_son_graphique():
 
 
 def test_import_de_la_seance_dans_l_application(tmp_path, panel):
+    from PyQt6 import QtCore
     from helpers import dispose, make_controller
     folder = tmp_path / "seance"
     folder.mkdir()
@@ -123,7 +124,17 @@ def test_import_de_la_seance_dans_l_application(tmp_path, panel):
         layout = ctrl.tree_layout()
         assert [members for _, members in layout] == [[0, 1], [2, 3]]
         labels = [ctrl.view.tree.model().item(r).text() for r in range(2)]
-        assert labels[0].startswith("0001 · 13:10:01 · déclenchement") and labels[0].endswith("(2)")
+        assert labels[0].startswith("0001 · 13:10:01 · décl.") and labels[0].endswith("(2)")
+        # une voie par graphique : la courbe directement dans le dossier
+        from view.group_tree import ROLE
+        folder = ctrl.view.tree.model().item(0)
+        assert folder.rowCount() == 2 and folder.child(0).rowCount() == 0
+        first = folder.child(0)
+        assert first.data(ROLE) == (0, 0) and first.text().startswith("0001 V_HT  (")
+        first.setCheckState(QtCore.Qt.CheckState.Unchecked)
+        assert not ctrl.component.graphs[0].datasets[0].visible
+        ctrl.select(2, None)
+        assert ctrl.view.tree.model().item(1).child(0).index() == ctrl.view.tree.currentIndex()
         # un graphique glissé sur un autre dossier ne change pas de dossier
         assert not ctrl.move_graph(0, layout[1][0])
         assert not ctrl.import_session(tmp_path / "rien", ask=False)
